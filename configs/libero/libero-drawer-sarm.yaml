@@ -1,0 +1,17 @@
+repo_id: lerobot/libero
+revision: a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4
+instruction: open the middle drawer of the cabinet
+cache: ${oc.env:LIBERO_CACHE,outputs/libero-cache}
+output: ${oc.env:LIBERO_DATA_ROOT,outputs/libero}/runs/libero-drawer-sarm
+steps: 5000
+batch_size: 8
+workers: 0
+frame_gap: 10
+validation_fraction: 0.2
+eval_freq: 500
+seed: 1000
+wandb:
+  enable: true
+  project: vla-libero
+  name: libero-drawer-sarm
+  tags: [sarm, single-stage, libero-goal, drawer]
