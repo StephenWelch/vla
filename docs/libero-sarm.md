@@ -91,3 +91,40 @@ raw-image preprocessing. CLIP embedding cosine similarity exceeds 0.99999;
 small absolute differences also occur between native TF32 batches of different
 sizes. State windows and targets match. Ruff, lockfile validation, checkpoint
 save/reload, and the full held-out evaluation pass.
+
+## Synchronized videos and episode lengths
+
+Create one 720p MP4 per held-out episode, using saved predictions without
+rerunning inference, then analyze error versus episode duration:
+
+```bash
+python -m vla_libero.visualize_sarm --experiment /path/to/run.experiment.json
+python -m vla_libero.sarm_length_analysis --experiment /path/to/run.experiment.json
+```
+
+Videos in `validation/videos` show the recorded agentview camera, an advancing
+prediction curve, the episode-time target, and signed error. Frame IDs and
+encoded timestamps are checked against every prediction at the dataset's
+10 fps. The camera retains the original model-input orientation.
+`length_analysis.png`, `.csv` and `.json` report MAE, RMSE, bias and tail errors
+per episode. Video duration includes the final frame's display interval;
+the graph's last timestamp is one frame interval earlier.
+
+| Episode | Duration (s) | MAE (progress percentage points) |
+| --- | --- | --- |
+| 780 | 12.1 | 2.34 |
+| 754 | 12.5 | 2.57 |
+| 779 | 12.6 | 0.94 |
+| 765 | 12.8 | 1.17 |
+| 725 | 12.9 | 2.40 |
+| 772 | 13.3 | 4.50 |
+| 734 | 15.6 | 1.69 |
+| 792 | 15.8 | 3.11 |
+| 802 | 16.0 | 4.50 |
+
+The episode-weighted MAE is 2.58 percentage points, versus the frame-weighted
+2.63. The descriptive duration/MAE Pearson correlation is +0.41, but nine
+episodes across this narrow duration range cannot establish a length trend.
+Five episodes are shorter than 13 seconds; none are between 14 and 15 seconds.
+The 13.3-second and 16-second episodes have the largest mean errors. Episode
+772 tends to underestimate progress; episode 802 tends to overestimate it.
