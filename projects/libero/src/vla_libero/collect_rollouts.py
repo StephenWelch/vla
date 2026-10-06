@@ -27,6 +27,10 @@ class Config:
     limit_per_split: int = 0
     train_resets: int = 0
     val_resets: int = 0
+    skip_train_resets: int = 0
+    skip_val_resets: int = 0
+    shard_index: int = 0
+    num_shards: int = 1
     seed: int = 6000
     noise_std: float = 0.35
     pause_start: int = 40
@@ -39,6 +43,16 @@ def physical_progress(qpos, threshold):
     if threshold >= 0:
         raise ValueError("Expected a negative drawer opening threshold")
     return np.clip(np.asarray(qpos) / threshold, 0, 1)
+
+
+def selected_resets(indices, config, split):
+    if config.limit_per_split:
+        indices = indices[: config.limit_per_split]
+    limit = config.train_resets if split == "train" else config.val_resets
+    if limit:
+        indices = indices[:limit]
+    skip = config.skip_train_resets if split == "train" else config.skip_val_resets
+    return indices[skip:][config.shard_index :: config.num_shards]
 
 
 def perturb(action, condition, step, rng, config):
@@ -89,10 +103,15 @@ def main():
             config.limit_per_split,
             config.train_resets,
             config.val_resets,
+            config.skip_train_resets,
+            config.skip_val_resets,
+            config.shard_index,
         )
         < 0
     ):
         raise ValueError("Indices and limits must be nonnegative")
+    if config.num_shards < 1 or config.shard_index >= config.num_shards:
+        raise ValueError("Require 0 <= shard_index < num_shards")
     record = json.loads(config.experiment.read_text())
     if record["config"]["suite"] != "libero_goal" or record["config"]["task_id"] != 0:
         raise ValueError(
@@ -127,7 +146,18 @@ def main():
     }
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text())
-        if any(manifest[k] != v for k, v in identity.items()):
+        stored_config = {
+            key: getattr(Config(), key)
+            for key in (
+                "skip_train_resets",
+                "skip_val_resets",
+                "shard_index",
+                "num_shards",
+            )
+        }
+        stored_config.update(manifest["config"])
+        stored_identity = {**manifest, "config": stored_config}
+        if any(stored_identity[k] != v for k, v in identity.items()):
             raise ValueError("Output belongs to a different collection configuration")
     else:
         manifest = {
@@ -167,12 +197,7 @@ def main():
     completed = {row["id"] for row in manifest["episodes"]}
     try:
         for split in ("train", "val"):
-            indices = record["split"][split]
-            if config.limit_per_split:
-                indices = indices[: config.limit_per_split]
-            split_limit = config.train_resets if split == "train" else config.val_resets
-            if split_limit:
-                indices = indices[:split_limit]
+            indices = selected_resets(record["split"][split], config, split)
             for index in indices:
                 for condition in conditions:
                     episode_id = f"{split}_{index}_{condition}"

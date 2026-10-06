@@ -10,7 +10,8 @@ import numpy as np
 from vla_tools.config import parse_args
 from vla_tools.tracking import write_json
 
-from vla_libero.collect_rollouts import physical_progress
+from vla_libero.collect_rollouts import Config as CollectionConfig
+from vla_libero.collect_rollouts import physical_progress, selected_resets
 
 
 @dataclass
@@ -76,11 +77,15 @@ def audit_episode(file, row):
     }
 
 
-def render_preview(file, row, output):
+def render_preview(file, row, output, predictions=None):
     import av
     import cv2
 
     progress = file["observation/progress"][:]
+    if predictions is not None:
+        predictions = np.asarray(predictions)
+        if predictions.shape != progress.shape or not np.isfinite(predictions).all():
+            raise ValueError("Predictions must align with every observation")
     times = file["observation/timestamp"][:]
     cameras = list(file["observation/images"].values())
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -90,6 +95,9 @@ def render_preview(file, row, output):
     stream.options = {"crf": "23", "preset": "fast"}
     xs = np.linspace(55, 975, len(progress)).astype(int)
     ys = (570 - progress * 170).astype(int)
+    predicted_ys = (
+        None if predictions is None else (570 - predictions * 170).astype(int)
+    )
     try:
         for frame in range(len(progress)):
             canvas = np.full((640, 1024, 3), (18, 25, 38), dtype=np.uint8)
@@ -121,6 +129,8 @@ def render_preview(file, row, output):
                 f"t={times[frame]:.2f}s / {times[-1]:.2f}s | drawer opening={progress[frame]:.1%}",
                 (35, 375),
             )
+            if predictions is not None:
+                text(f"SARM={predictions[frame]:.1%}", (770, 375), color=(245, 175, 75))
             for level in (0, 0.5, 1):
                 y = round(570 - level * 170)
                 cv2.line(canvas, (55, y), (975, y), (55, 65, 80), 1)
@@ -134,8 +144,18 @@ def render_preview(file, row, output):
                 2,
             )
             cv2.line(canvas, (xs[frame], 395), (xs[frame], 578), (220, 170, 80), 1)
+            if predicted_ys is not None:
+                cv2.polylines(
+                    canvas,
+                    [np.column_stack((xs[: frame + 1], predicted_ys[: frame + 1]))],
+                    False,
+                    (245, 175, 75),
+                    2,
+                )
             text(
-                "Simulator ground truth: drawer displacement / opening threshold",
+                "Blue: physical ground truth | Orange: SARM, current/past observations"
+                if predictions is not None
+                else "Simulator ground truth: drawer displacement / opening threshold",
                 (35, 610),
                 0.5,
             )
@@ -149,6 +169,25 @@ def render_preview(file, row, output):
         container.close()
 
 
+def validate_manifest(manifest):
+    if manifest["status"] != "complete":
+        raise ValueError("Collection must finish before final audit")
+    experiment = json.loads(Path(manifest["config"]["experiment"]).read_text())
+    expected = set()
+    for split in ("train", "val"):
+        indices = selected_resets(
+            experiment["split"][split], CollectionConfig(**manifest["config"]), split
+        )
+        expected.update(
+            f"{split}_{index}_{condition}"
+            for index in indices
+            for condition in manifest["config"]["conditions"].split(",")
+        )
+    actual = [row["id"] for row in manifest["episodes"]]
+    if set(actual) != expected or len(actual) != len(expected):
+        raise ValueError("Missing, duplicate, or unexpected episodes")
+
+
 def main():
     config = parse_args(Config)
     import h5py
@@ -158,26 +197,7 @@ def main():
     import matplotlib.pyplot as plt
 
     manifest = json.loads((config.dataset / "manifest.json").read_text())
-    if manifest["status"] != "complete":
-        raise ValueError("Collection must finish before final audit")
-    experiment = json.loads(Path(manifest["config"]["experiment"]).read_text())
-    expected = set()
-    for split in ("train", "val"):
-        indices = experiment["split"][split]
-        for limit in (
-            manifest["config"]["limit_per_split"],
-            manifest["config"][f"{split}_resets"],
-        ):
-            if limit:
-                indices = indices[:limit]
-        expected.update(
-            f"{split}_{index}_{condition}"
-            for index in indices
-            for condition in manifest["config"]["conditions"].split(",")
-        )
-    actual = [row["id"] for row in manifest["episodes"]]
-    if set(actual) != expected or len(actual) != len(expected):
-        raise ValueError("Missing, duplicate, or unexpected episodes")
+    validate_manifest(manifest)
     rows = []
     output = config.dataset / "inspection"
     output.mkdir(exist_ok=True)

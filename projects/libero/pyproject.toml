@@ -21,6 +21,7 @@ dev = ["pytest>=8,<10", "ruff>=0.12"]
 [project.scripts]
 vla-libero-train = "vla_libero.train:main"
 vla-libero-train-sarm = "vla_libero.train_sarm:main"
+vla-libero-train-sarm-rollouts = "vla_libero.train_sarm_rollouts:main"
 vla-libero-eval-validation = "vla_libero.evaluate_validation:main"
 vla-libero-collect-rollouts = "vla_libero.collect_rollouts:main"
 

@@ -1,0 +1,23 @@
+datasets:
+  - ${oc.env:LIBERO_DATA_ROOT,outputs/libero}/rollouts/drawer-act-20261006
+  - ${oc.env:LIBERO_DATA_ROOT,outputs/libero}/rollouts/drawer-expanded-20261006-0
+  - ${oc.env:LIBERO_DATA_ROOT,outputs/libero}/rollouts/drawer-expanded-20261006-1
+  - ${oc.env:LIBERO_DATA_ROOT,outputs/libero}/rollouts/drawer-expanded-20261006-2
+output: ${oc.env:SARM_DATA_ROOT,outputs/libero}/runs/libero-drawer-sarm-physical-20261006
+cache: ${oc.env:SARM_DATA_ROOT,outputs/libero}/rollout-features
+steps: 5000
+batch_size: 16
+eval_batch_size: 64
+eval_freq: 500
+frame_gap: 10
+validation_resets: 4
+failure_fraction: 0.5
+stratified_fraction: 0.5
+learning_rate: 0.00005
+seed: 1000
+wandb:
+  enable: true
+  project: vla-libero
+  entity: rlgoats
+  name: libero-drawer-sarm-physical-20261006
+  tags: [sarm, physical-progress, balanced-outcomes, causal, libero-goal]

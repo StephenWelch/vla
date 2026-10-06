@@ -1,6 +1,11 @@
 import numpy as np
 import pytest
-from vla_libero.collect_rollouts import Config, perturb, physical_progress
+from vla_libero.collect_rollouts import (
+    Config,
+    perturb,
+    physical_progress,
+    selected_resets,
+)
 from vla_libero.inspect_rollouts import audit_episode
 
 
@@ -11,6 +16,17 @@ def test_physical_progress_can_regress_and_does_not_force_terminal_success():
     )
     with pytest.raises(ValueError):
         physical_progress(0, 0.14)
+
+
+def test_collection_shards_cover_each_new_reset_once():
+    for split, size, skip in (("train", 34, 7), ("val", 9, 3)):
+        selected = []
+        for shard in range(3):
+            config = Config(
+                skip_train_resets=7, skip_val_resets=3, num_shards=3, shard_index=shard
+            )
+            selected.extend(selected_resets(list(range(size)), config, split))
+        assert sorted(selected) == list(range(skip, size))
 
 
 def test_pause_preserves_grip_and_has_exact_boundaries():
