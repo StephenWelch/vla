@@ -22,6 +22,7 @@ dev = ["pytest>=8,<10", "ruff>=0.12"]
 vla-libero-train = "vla_libero.train:main"
 vla-libero-train-sarm = "vla_libero.train_sarm:main"
 vla-libero-eval-validation = "vla_libero.evaluate_validation:main"
+vla-libero-collect-rollouts = "vla_libero.collect_rollouts:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/vla_libero"]

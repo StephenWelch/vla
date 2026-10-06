@@ -28,3 +28,5 @@ python -m vla_libero.train_sarm --config configs/libero/libero-drawer-sarm.yaml
 ```
 
 The run caches frozen CLIP features, trains the native LeRobot reward model, and reloads its checkpoint to score every held-out frame. Outputs include training statistics, progress plots and validation metrics. No simulator assets or subtask annotations are needed. See [SARM training](../../docs/libero-sarm.md) for configuration and interpretation.
+
+For successful and failed policy executions, see [rollout collection](../../docs/libero-rollouts.md). The collector records paired clean, paused and noisy ACT episodes with both cameras, robot state, and simulator-derived drawer progress, preserving the demonstration reset split.
