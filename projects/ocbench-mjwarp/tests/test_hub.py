@@ -154,6 +154,7 @@ def test_import_uses_shared_gpu_export(release, tmp_path, monkeypatch):
     policy = SimpleNamespace(config=ACTConfig(device="cuda"), select_action=lambda x: x)
     result = evaluate_task(
         EvalConfig(
+            protocol="dataset",
             checkpoint=tmp_path,
             output=tmp_path / "eval",
             dataset=cfg.output,

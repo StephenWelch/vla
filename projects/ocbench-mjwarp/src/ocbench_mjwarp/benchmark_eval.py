@@ -1,4 +1,8 @@
-"""Serial parity/throughput sweep; refuses to compete with active training."""
+"""Strict independent-rollout diagnostic, not the shared-input parity gate.
+
+Stops on trajectory differences, including reference non-repeatability. Use
+verify-eval for exact pipeline parity. Refuses to compete with active training.
+"""
 
 import json
 import os
@@ -17,6 +21,53 @@ class BenchmarkConfig:
     episodes: int = 4
     max_steps: int = 250
     wait_for_queue: Path | None = None
+
+
+def trace_errors(reference, actual):
+    """Compare matching episode steps even when rollouts terminate differently."""
+    import numpy as np
+
+    def index(trace):
+        result = {}
+        for row in trace:
+            for world, (seed, step) in enumerate(
+                zip(row["seed"], row["step"], strict=True)
+            ):
+                # Finished worlds remain frozen while their batch mates run.
+                result.setdefault((int(seed), int(step)), (row, world))
+        return result
+
+    expected, candidate = index(reference), index(actual)
+    # Report the earliest episode step across worlds, not the lowest seed's
+    # first difference, which can hide a much earlier divergence elsewhere.
+    common = sorted(
+        expected.keys() & candidate.keys(), key=lambda key: (key[1], key[0])
+    )
+    result = {
+        "matched_steps": len(common),
+        "missing_steps": len(expected.keys() - candidate.keys()),
+        "extra_steps": len(candidate.keys() - expected.keys()),
+        "errors": {},
+    }
+    for key in ("action", "qpos", "done"):
+        errors = []
+        for identity in common:
+            a, i = expected[identity]
+            b, j = candidate[identity]
+            errors.append(float(np.max(np.abs(a[key][i].astype(float) - b[key][j]))))
+        first = next(
+            (
+                common[i]
+                for i, error in enumerate(errors)
+                if error > (0 if key == "done" else 1e-6)
+            ),
+            None,
+        )
+        result["errors"][key] = {
+            "max_error": max(errors, default=None),
+            "first_difference": dict(zip(("seed", "step"), first)) if first else None,
+        }
+    return result
 
 
 def wait_for_training(queue):
@@ -64,6 +115,7 @@ def benchmark(config):
         checkpoint=checkpoint,
         dataset=config.dataset,
         output=config.output / "unused",
+        protocol="dataset",
         episodes=config.episodes,
         max_steps=config.max_steps,
         seeds=seeds,
@@ -85,7 +137,14 @@ def benchmark(config):
         # Recheck before every case if the user starts another training job.
         wait_for_training(None)
         set_seed(1000)
-        return evaluate_task(cfg, environment, policy, pre, post, 2, trace=trace)
+        result = evaluate_task(cfg, environment, policy, pre, post, 2, trace=trace)
+        write_json(cfg.output / "eval_info.json", result)
+        if trace:
+            np.savez_compressed(
+                cfg.output / "trace.npz",
+                **{key: np.stack([row[key] for row in trace]) for key in trace[0]},
+            )
+        return result
 
     try:
         for worlds in (1, 2, 4):
@@ -95,7 +154,7 @@ def benchmark(config):
                 replace(ref_cfg, output=config.output / f"parity-{worlds}-reference"),
                 reference,
             )
-            run(
+            repeat = run(
                 replace(ref_cfg, output=config.output / f"parity-{worlds}-repeat"),
                 repeated,
             )
@@ -113,25 +172,21 @@ def benchmark(config):
                 checks = {
                     "trace_length": len(actual) == len(reference) == len(repeated)
                 }
+                baseline = trace_errors(reference, repeated)
+                candidate = trace_errors(reference, actual)
                 errors = {}
-                if checks["trace_length"]:
-                    for key in ("action", "qpos", "done"):
-                        expected = np.stack([r[key] for r in reference])
-                        baseline = np.stack([r[key] for r in repeated])
-                        candidate = np.stack([r[key] for r in actual])
-                        repeat_error = float(
-                            np.max(np.abs(expected.astype(float) - baseline))
-                        )
-                        error = float(
-                            np.max(np.abs(expected.astype(float) - candidate))
-                        )
-                        tolerance = 0 if key == "done" else max(1e-6, repeat_error * 8)
-                        checks[key] = error <= tolerance
-                        errors[key] = {
-                            "max_error": error,
-                            "reference_repeat_error": repeat_error,
-                            "tolerance": tolerance,
-                        }
+                for key in ("action", "qpos", "done"):
+                    repeat_error = baseline["errors"][key]["max_error"]
+                    error = candidate["errors"][key]["max_error"]
+                    tolerance = (
+                        0 if key == "done" else max(1e-6, (repeat_error or 0) * 8)
+                    )
+                    checks[key] = error is not None and error <= tolerance
+                    errors[key] = {
+                        "max_error": error,
+                        "reference_repeat_error": repeat_error,
+                        "tolerance": tolerance,
+                    }
                 keys = (
                     "seed",
                     "steps",
@@ -149,16 +204,30 @@ def benchmark(config):
                         first["per_episode"], metrics["per_episode"], strict=True
                     )
                 )
+                checks["reference_repeat_diagnostics"] = all(
+                    all(a[k] == b[k] for k in keys)
+                    for a, b in zip(
+                        first["per_episode"], repeat["per_episode"], strict=True
+                    )
+                )
                 report["parity"].append(
                     {
                         "worlds": worlds,
                         "render_batch_frames": batch,
                         "checks": checks,
                         "errors": errors,
+                        "reference_repeat": baseline,
+                        "candidate": candidate,
                     }
                 )
                 write_json(path, report)
                 if not all(checks.values()):
+                    report["failure_reason"] = (
+                        "reference_not_repeatable"
+                        if len(reference) != len(repeated)
+                        or not checks["reference_repeat_diagnostics"]
+                        else "candidate_parity_failed"
+                    )
                     raise RuntimeError("Rollout parity failed; see benchmark.json")
             for videos in (0, 1):
                 for backend, temporal in (

@@ -25,5 +25,7 @@ training:
     log_freq: 25
   loss_eval_freq: 1000
   rollout_eval_freq: 2000
-  eval_episodes: 10
+  eval_protocol: ocbench
+  eval_episodes: 200
+  eval_batch_size: 4
   eval_max_steps: 2500

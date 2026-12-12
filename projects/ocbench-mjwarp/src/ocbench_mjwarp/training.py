@@ -38,9 +38,10 @@ def evaluate_rollout(
         checkpoint=checkpoint_dir / "pretrained_model",
         dataset=Path(settings["dataset"]),
         output=output / "eval" / f"{step:06d}" / name,
-        episodes=len(seeds),
-        batch_size=min(5, len(seeds)),
-        seed=settings["seed"],
+        protocol=settings.get("eval_protocol", "dataset"),
+        episodes=settings["eval_episodes"] if seeds is None else len(seeds),
+        batch_size=settings.get("eval_batch_size", 4),
+        seed=(settings["seed"] + step) % 2**32 if seeds is None else settings["seed"],
         env=task["env_id"],
         task_ids=(task["task_id"],),
         seeds=seeds,
@@ -48,7 +49,7 @@ def evaluate_rollout(
         max_steps=settings["eval_max_steps"],
         device=settings["device"],
         observation_compression=settings.get("eval_observation_compression", "dataset"),
-        rollout_backend=settings.get("eval_rollout_backend", "lerobot"),
+        rollout_backend=settings.get("eval_rollout_backend", "auto"),
         observation_decoder=settings.get("eval_observation_decoder", "pyav"),
         render_batch_frames=settings.get("eval_render_batch_frames", 1),
         profile=settings.get("eval_profile", False),
@@ -81,6 +82,19 @@ def validate_profiles(config):
     from .config import ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION, ACTION
     from .profile import profiles
 
+    if config.eval_protocol == "ocbench":
+        import ocbench
+
+        from .config import TASK
+
+        if config.eval_max_steps != ocbench.parse_env_spec(TASK)[3]:
+            raise ValueError("OCBench evaluation requires the full native horizon")
+        if config.train_eval_seeds is not None or config.val_eval_seeds is not None:
+            raise ValueError(
+                "Use eval_protocol=dataset for train/validation replay seeds"
+            )
+    if config.eval_batch_size < 1:
+        raise ValueError("eval_batch_size must be positive")
     if config.per_timestep_normalization and (
         config.policy_type != "act" or not config.percentile_normalization
     ):

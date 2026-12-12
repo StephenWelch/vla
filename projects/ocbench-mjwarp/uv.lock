@@ -1268,7 +1268,7 @@ wheels = [
 [[package]]
 name = "ocbench"
 version = "1.0.1"
-source = { git = "https://github.com/seohongpark/ocbench.git?rev=e2cd2f72110b66bd65afab1b855d81ebc73aeacc#e2cd2f72110b66bd65afab1b855d81ebc73aeacc" }
+source = { git = "https://github.com/StephenWelch/ocbench.git?rev=19bfa2ac4970b2010eabf73ac11ba02e8a04d686#19bfa2ac4970b2010eabf73ac11ba02e8a04d686" }
 dependencies = [
     { name = "dm-control" },
     { name = "gymnasium", extra = ["mujoco"] },
@@ -1309,7 +1309,7 @@ requires-dist = [
     { name = "mujoco", specifier = "==3.14.0" },
     { name = "mujoco-warp", specifier = "==3.14.0" },
     { name = "numpy", specifier = ">=2,<2.3" },
-    { name = "ocbench", git = "https://github.com/seohongpark/ocbench.git?rev=e2cd2f72110b66bd65afab1b855d81ebc73aeacc" },
+    { name = "ocbench", git = "https://github.com/StephenWelch/ocbench.git?rev=19bfa2ac4970b2010eabf73ac11ba02e8a04d686" },
     { name = "omegaconf", specifier = ">=2.3,<3" },
     { name = "pynvvideocodec", marker = "extra == 'gpu-video'", specifier = "==2.2.3" },
     { name = "torch", specifier = "==2.11.0" },

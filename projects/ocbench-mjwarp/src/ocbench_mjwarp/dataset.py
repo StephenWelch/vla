@@ -6,12 +6,47 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+from ocbench.mjwarp.rendering import BatchRenderer, TrajectoryRenderer
 from vla_tools.tracking import write_json
 from vla_tools.video import VideoWriter
 
 from .config import FIELDS
 from .environment import Simulation
 from .episodes import load_arrays, select_episodes
+
+
+def replay_renderer(sim, arrays, *, graph=False, render_batch_frames=1, frames=None):
+    """Translate dataset field names/frame counts into the simulator replay API."""
+    if sim.renderer is None:
+        sim.renderer = BatchRenderer(sim.env, stream=sim.stream)
+    states, lengths = [], []
+    for episode in arrays:
+        n = len(episode["action"])
+        indices = (
+            slice(None)
+            if frames is None
+            else np.rint(np.linspace(0, n - 1, frames)).astype(int)
+        )
+        states.append({key: episode[f"sim/{key}"][indices] for key in FIELDS})
+        lengths.append(n if frames is None else frames)
+    return TrajectoryRenderer(
+        sim.env,
+        states,
+        lengths,
+        graph=graph,
+        render_batch_frames=render_batch_frames,
+        renderer=sim.renderer,
+        stream=sim.stream,
+    )
+
+
+def replay_images(sim, arrays, frames=None):
+    replay = replay_renderer(sim, arrays, frames=frames)
+    try:
+        for tick in range(replay.length):
+            yield tick, replay.render(tick, device=False)
+    finally:
+        replay.close()
 
 
 @dataclass
@@ -45,20 +80,7 @@ def render(config):
                 for view in ("front", "wrist"):
                     path = output / f"{row['episode_id']:06d}-{view}.tmp.mp4"
                     writers[row["episode_id"], view] = VideoWriter(path)
-            for tick in range(max(r["length"] for r in batch)):
-                sim.restore(
-                    {
-                        k: np.stack(
-                            [
-                                a[f"sim/{k}"][min(tick, r["length"] - 1)]
-                                for a, r in zip(archives, batch)
-                            ]
-                        )
-                        for k in FIELDS
-                    },
-                    forward=False,
-                )
-                images = sim.render()
+            for tick, images in replay_images(sim, archives):
                 for world, row in enumerate(batch):
                     if tick < row["length"]:
                         for view in ("front", "wrist"):

@@ -9,10 +9,9 @@ import torch
 class AsyncVideoPipeline:
     """Keep each snapshot until its encoder stream and CPU statistics finish.
 
-    One worker owns two persistent camera sessions per world. This first pilot
-    preserves continuous video streams. Temporal batches share these sessions;
-    larger rendering batches do not require additional encoders. The caller
-    limits concurrent episodes to four.
+    One worker owns two persistent camera sessions per world. Temporal batches
+    share these sessions; larger rendering batches need no additional encoders.
+    The caller limits concurrent episodes to four.
     """
 
     def __init__(
@@ -85,33 +84,19 @@ class AsyncVideoPipeline:
                 )
                 self.pools.append(pool)
                 self.workers.append(pool.submit(initialize, world).result(timeout=120))
-            shape = (
-                render_batch_frames,
-                len(lengths),
-                2,
-                sim.renderer.height,
-                sim.renderer.width,
-                4,
-            )
-            sample_shape = (
-                *shape[:3],
-                len(range(0, shape[3], 4)),
-                len(range(0, shape[4], 4)),
-                3,
-            )
             with torch.cuda.stream(sim.torch_stream):
                 for _ in range(buffer_frames):
+                    slot = sim.renderer.make_slot(render_batch_frames, timing=profile)
                     self.slots.append(
                         {
-                            "pixels": torch.empty(
-                                shape, dtype=torch.uint8, device=str(sim.warp_device)
-                            ),
+                            **slot,
                             "samples": torch.empty(
-                                sample_shape, dtype=torch.uint8, pin_memory=True
+                                slot["pixels"][..., ::4, ::4, :3].shape,
+                                dtype=torch.uint8,
+                                pin_memory=True,
                             ),
                             "start": torch.cuda.Event(enable_timing=profile),
                             "rendered": torch.cuda.Event(enable_timing=profile),
-                            "ready": torch.cuda.Event(enable_timing=profile),
                             "pending": [],
                         }
                     )
@@ -172,29 +157,28 @@ class AsyncVideoPipeline:
         with torch.cuda.stream(self.sim.torch_stream):
             if self.profile:
                 slot["start"].record(self.sim.torch_stream)
-            bgra = replay.render(tick).reshape_as(slot["pixels"])
+            bgra = replay.render(tick)
             if self.profile:
                 slot["rendered"].record(self.sim.torch_stream)
-            # The renderer owns/reuses bgra; this copy establishes slot ownership.
-            slot["pixels"].copy_(bgra, non_blocking=True)
+            self.sim.renderer.copy_output(bgra, out=slot["pixels"].reshape_as(bgra))
+            bgra = slot["pixels"]
             slot["samples"].copy_(
                 bgra[:, :, :, ::4, ::4, :3].flip(-1), non_blocking=True
             )
             slot["ready"].record(self.sim.torch_stream)
         for world, length in enumerate(self.lengths):
             if tick < length:
+                count = min(self.render_batch_frames, length - tick)
                 slot["pending"].append(
                     self.pools[world].submit(
                         self.consume,
                         self.workers[world],
                         slot,
                         world,
-                        min(self.render_batch_frames, length - tick),
+                        count,
                     )
                 )
-                self.metrics["submitted_frames"] += min(
-                    self.render_batch_frames, length - tick
-                )
+                self.metrics["submitted_frames"] += count
         self.next_tick += self.render_batch_frames
         self.metrics["submit_seconds"] += time.perf_counter() - stamp
 

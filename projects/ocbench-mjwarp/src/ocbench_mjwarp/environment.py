@@ -1,16 +1,14 @@
 """Native physics with observational contact diagnostics and batched cameras."""
 
-import types
-
 import mujoco_warp as mjw
 import numpy as np
 import ocbench
 import torch
 import warp as wp
+from ocbench.mjwarp.rendering import BatchRenderer, image_shape
 
 from .config import ACTION, ARM_LIMITS, FIELDS, TASK
 from .contacts import collect_contact_depth, contact_roles
-from .rendering import BatchRenderer, image_shape
 
 
 class Simulation:
@@ -55,28 +53,16 @@ class Simulation:
                 "Cannot identify OCBench arm, gripper links and finger pads"
             )
         if audit:
-            # Patch this instance only. Include diagnostics inside the captured
-            # physics graph; do not alter controls, contacts or native outcomes.
-            def sequence(env):
-                self.depth.zero_()
-                for _ in range(env.cpu_env._n_steps):
-                    mjw.step(env.model, env.data)
-                    self.collect_depth()
-                mjw.rne_postconstraint(env.model, env.data)
-
-            self.env._launch_mjwarp_control_step_sequence = types.MethodType(
-                sequence, self.env
+            self.env.set_control_step_callbacks(
+                before=lambda env: self.depth.zero_(),
+                after_substep=lambda env: self.collect_depth(),
             )
-            self.env._step_graph = None
-        self.env._ensure_gpu_step_buffers()
 
     def reset_render(self, seeds):
         """Reset episode-dependent state without rebuilding the render context."""
         self.env.reset(seeds=np.asarray(seeds, dtype=np.uint32))
         if self.renderer is not None:
-            with torch.cuda.stream(self.torch_stream):
-                self.renderer.geom.copy_(self.tensor(self.host_model.geom_rgba))
-                self.renderer.material.copy_(self.tensor(self.host_model.mat_rgba))
+            self.renderer.reset_colors()
 
     def tensor(self, array):
         return torch.as_tensor(array, device=str(self.warp_device))
@@ -141,12 +127,11 @@ class Simulation:
 
     def render(self):
         if self.renderer is None:
-            self.renderer = BatchRenderer(self)
+            self.renderer = BatchRenderer(self.env, stream=self.stream)
         return self.renderer.render()
 
     def close(self):
-        # Release the instance-only diagnostic closure and renderer promptly
-        # between batches instead of retaining a simulator reference cycle.
-        self.env.__dict__.pop("_launch_mjwarp_control_step_sequence", None)
+        # Release diagnostic callbacks and rendering resources between batches.
+        self.env.set_control_step_callbacks()
         self.renderer = None
         self.env.close()

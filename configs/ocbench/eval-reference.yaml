@@ -1,0 +1,12 @@
+# Supply checkpoint, dataset and output through the CLI.
+protocol: ocbench
+episodes: 200
+batch_size: 4
+seed: 2027
+max_steps: 2500
+videos: 2
+rollout_backend: lerobot
+observation_compression: dataset
+wandb:
+  enable: true
+  project: vla-ocbench

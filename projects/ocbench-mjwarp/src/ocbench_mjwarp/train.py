@@ -15,6 +15,9 @@ from .training import validate_profiles
 class TrainingConfig(BaseConfig):
     policy_type: Literal["act", "smolvla", "pi05"] = "act"
     video_backend: Literal["pyav", "torchcodec"] = "torchcodec"
+    eval_protocol: Literal["ocbench", "dataset"] = "ocbench"
+    eval_episodes: int = 200
+    eval_batch_size: int = 4
     eval_max_steps: int = 2500
     eval_observation_compression: Literal["dataset", "none"] = "dataset"
     eval_rollout_backend: Literal["auto", "lerobot", "chunked"] = "auto"

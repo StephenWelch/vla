@@ -12,6 +12,7 @@ from vla_tools.tracking import Tracker, write_json
 from .config import ACTION, COMMIT, FIELDS
 from .environment import Simulation
 from .episodes import records as rows
+from .provenance import simulator_source
 
 PLAN_FIELDS = (
     "rng_counter",
@@ -42,6 +43,7 @@ def generate(config):
     root.mkdir(parents=True, exist_ok=True)
     spec = json.loads(json.dumps(asdict(config), default=str)) | {
         "upstream_commit": COMMIT,
+        "simulator": simulator_source(),
         "action_profile": ACTION,
     }
     path = root / "collection.json"
@@ -167,6 +169,7 @@ def generate(config):
                         "dataset_split": "val" if episode % 5 == 0 else "train",
                         "action_profile": ACTION,
                         "upstream_commit": COMMIT,
+                        "simulator": simulator_source(),
                         "randomization": {
                             "profile": "native-full",
                             "initial_state_fingerprint": hashlib.sha256(

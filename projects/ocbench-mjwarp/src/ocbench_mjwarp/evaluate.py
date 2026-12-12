@@ -17,8 +17,9 @@ class EvalConfig:
     checkpoint: Path
     output: Path
     dataset: Path
-    episodes: int = 10
-    batch_size: int = 5
+    protocol: Literal["ocbench", "dataset"] = "ocbench"
+    episodes: int = 200
+    batch_size: int = 4
     seed: int = 2027
     env: str = "block-double-task2-v0"
     task_ids: tuple[int, ...] = (2,)
@@ -32,7 +33,9 @@ class EvalConfig:
     observation_decoder: Literal["pyav", "nvdec"] = "pyav"
     render_batch_frames: Literal[1, 2, 4] = 1
     profile: bool = False
-    wandb: WandbConfig = field(default_factory=WandbConfig)
+    wandb: WandbConfig = field(
+        default_factory=lambda: WandbConfig(enable=True, project="vla-ocbench")
+    )
 
 
 def prepare_evaluation(config):
@@ -47,6 +50,18 @@ def prepare_evaluation(config):
         raise ValueError("Positive evaluation budgets required")
     if config.seeds is not None and len(config.seeds) != config.episodes:
         raise ValueError("Expected one reset seed per episode")
+    from .eval_protocol import protocol_record, suite
+
+    if config.protocol == "ocbench":
+        import ocbench
+
+        horizon = ocbench.parse_env_spec(config.env)[3]
+        if config.max_steps != horizon:
+            raise ValueError(
+                f"OCBench protocol requires the native {horizon}-step horizon"
+            )
+    manifest = json.loads((config.dataset / "manifest.json").read_text())
+    selected_seeds = suite(config, manifest["episodes"])
     env = OCBenchEnvConfig(
         task=config.env,
         rendering=rendering,
@@ -56,6 +71,7 @@ def prepare_evaluation(config):
     )
     return env, {
         "config": asdict(config),
+        "protocol": protocol_record(config, selected_seeds),
         "status": "running",
         "tasks": {},
         "versions": {},
@@ -63,7 +79,9 @@ def prepare_evaluation(config):
         "checkpoint_sha256": hashlib.sha256(
             (config.checkpoint / "model.safetensors").read_bytes()
         ).hexdigest(),
-        "success_definition": "Native termination with physical contact and numerical audits",
+        "success_definition": "OCBench native success"
+        if config.protocol == "ocbench"
+        else "Native termination with physical contact and numerical audits",
     }
 
 
@@ -74,6 +92,7 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
     from lerobot.scripts.lerobot_eval import eval_policy
 
     from .eval_profile import EvaluationProfile
+    from .eval_protocol import protocol_record, reference_metrics, suite
     from .eval_video import RolloutRecorder, record_environment
     from .rollout import chunked_evaluate, device_postprocessor, resolve_backend
     from .video_codec import dataset_encoding
@@ -94,6 +113,7 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
     task_config = replace(
         env_config,
         task_ids=[task_id],
+        native_metrics=config.protocol == "ocbench",
         encoding=dataset_encoding(config.dataset, config.observation_compression),
     )
     # Two NVENC sessions per world; use the same per-process cap as GPU export.
@@ -106,6 +126,8 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
         env = DeviceEnvironment(task_config, batch_size)
     else:
         env = make_env(task_config, n_envs=batch_size)[config.env][task_id]
+    if config.protocol == "ocbench":
+        env.reuse_simulation = True
     recorder = None
     profile = EvaluationProfile(config.profile)
     try:
@@ -115,29 +137,17 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
                 min(config.videos, config.episodes),
             )
         manifest = json.loads((config.dataset / "manifest.json").read_text())
-        env.initial_states = {
-            r["seed"]: config.dataset / r["replay"] for r in manifest["episodes"]
-        }
+        seeds = suite(config, manifest["episodes"])
+        if config.protocol == "dataset":
+            env.initial_states = {
+                r["seed"]: config.dataset / r["replay"] for r in manifest["episodes"]
+            }
         replay_rows = {
             r["seed"]: r
             for r in manifest["episodes"]
-            if r.get("seed_kind") == "replay_id"
+            if config.protocol == "dataset" and r.get("seed_kind") == "replay_id"
         }
-        if replay_rows:
-            seeds = config.seeds
-            if seeds is None:
-                seeds = [
-                    r["seed"]
-                    for r in manifest["episodes"]
-                    if r["dataset_split"] == "val"
-                ][: config.episodes]
-            if len(seeds) != config.episodes or any(
-                s not in replay_rows for s in seeds
-            ):
-                raise ValueError(
-                    "Imported evaluation needs one recorded replay ID per episode; default selection uses the official validation split"
-                )
-            config = replace(config, seeds=seeds)
+        config = replace(config, seeds=seeds)
         seed_map = None
         if config.seeds is not None:
             # LeRobot enumerates consecutive seed IDs; map those IDs to the fixed suite.
@@ -148,8 +158,12 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
                     strict=True,
                 )
             )
+            used = set(config.seeds)
             for index in range(config.episodes, config.episodes + env.num_envs):
-                extra = max(config.seeds) + index + 1
+                extra = (max(config.seeds) + index + 1) % 2**32
+                while extra in used:
+                    extra = (extra + 1) % 2**32
+                used.add(extra)
                 seed_map[config.seed + index] = extra
             reset = env.reset
 
@@ -175,6 +189,8 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
                         else np.array(action, copy=True),
                         "qpos": env.sim.data.qpos.numpy().copy(),
                         "done": env.done.copy(),
+                        "seed": np.asarray(env.seeds).copy(),
+                        "step": env.steps.copy(),
                     }
                 )
                 return result
@@ -230,6 +246,17 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
                 for name in ("task_success", "contact_valid")
             }
         )
+        metrics["protocol"] = protocol_record(config, config.seeds)
+        if config.protocol == "ocbench":
+            metrics["ocbench"] = reference_metrics(
+                metrics["per_episode"], config.max_steps
+            )
+            metrics["aggregated"]["pc_success"] = 100 * metrics["ocbench"]["success"]
+            metrics["aggregated"]["pc_audited_success"] = (
+                100
+                * sum(r["audited_success"] for r in metrics["per_episode"])
+                / config.episodes
+            )
         metrics["observation_encoding"] = task_config.encoding
         metrics["environment_batch_size"] = batch_size
         metrics["rollout_backend"] = backend

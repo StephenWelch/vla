@@ -1,7 +1,6 @@
 """Training action views and absolute position execution."""
 
 import numpy as np
-import warp as wp
 
 from .config import ACTION, ARM_LIMITS
 
@@ -98,68 +97,3 @@ def prepare_training_views(
         stats["action"].update(
             q01=bounds[:, 0], q99=bounds[:, 1], offset_count=np.asarray(counts)
         )
-
-
-@wp.kernel
-def set_absolute_gripper(
-    action: wp.array2d(dtype=float),
-    done: wp.array(dtype=wp.int32),
-    actuator_ids: wp.array(dtype=int),
-    ctrl: wp.array2d(dtype=float),
-    count: int,
-):
-    world = wp.tid()
-    if done[world] == 0:
-        for i in range(count):
-            ctrl[world, actuator_ids[i]] = 255.0 * wp.clamp(action[world, 6], 0.0, 1.0)
-
-
-@wp.kernel
-def set_absolute_arm(
-    action: wp.array2d(dtype=float),
-    done: wp.array(dtype=int),
-    ids: wp.array(dtype=int),
-    low: wp.array(dtype=float),
-    high: wp.array(dtype=float),
-    ctrl: wp.array2d(dtype=float),
-):
-    world = wp.tid()
-    if done[world] == 0:
-        for joint in range(6):
-            ctrl[world, ids[joint]] = wp.clamp(
-                action[world, joint], low[joint], high[joint]
-            )
-
-
-def step_absolute(env, action, done, absolute_arm=False):
-    """Apply direct position targets to selected actuators, then native physics."""
-    env._before_step_joint_actions_gpu()
-    env.set_joint_action_control_gpu(action, done)
-    if absolute_arm:
-        wp.launch(
-            set_absolute_arm,
-            dim=env._nworld,
-            inputs=[
-                action,
-                done,
-                env._gpu_arm_actuator_ids,
-                env._gpu_arm_ctrl_low,
-                env._gpu_arm_ctrl_high,
-                env._data.ctrl,
-            ],
-            device=env._data.qpos.device,
-        )
-    wp.launch(
-        set_absolute_gripper,
-        dim=env._nworld,
-        inputs=[
-            action,
-            done,
-            env._gpu_gripper_actuator_ids,
-            env._data.ctrl,
-            len(env._gripper_actuator_ids),
-        ],
-        device=env._data.qpos.device,
-    )
-    env.advance_physics_gpu()
-    env.compute_success_gpu()

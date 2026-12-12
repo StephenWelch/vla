@@ -5,6 +5,7 @@ from pathlib import Path
 
 from vla_tools.tracking import WandbConfig
 
+# Base task/controller revision; the installed fork SHA is recorded separately.
 COMMIT = "e2cd2f72110b66bd65afab1b855d81ebc73aeacc"
 TASK = "block-double-task2-v0"
 ACTION = {

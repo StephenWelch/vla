@@ -16,6 +16,7 @@ import torch
 def test_async_buffer_ownership_and_worker_failure(
     tmp_path, monkeypatch, depth, fail, batch
 ):
+    from ocbench.mjwarp.rendering import BatchRenderer
     from ocbench_mjwarp import gpu_video
     from ocbench_mjwarp.async_video import AsyncVideoPipeline
 
@@ -46,10 +47,19 @@ def test_async_buffer_ownership_and_worker_failure(
 
     monkeypatch.setattr(gpu_video, "DeviceEncoder", Encoder)
     stream = torch.cuda.Stream()
+
+    class Renderer(BatchRenderer):
+        def __init__(self):
+            # Use the production buffer handoff without a simulation context.
+            self.height, self.width = 8, 12
+            self.worlds = batch * 2
+            self.device = "cuda:0"
+            self.torch_stream = stream
+
     sim = SimpleNamespace(
         warp_device="cuda:0",
         torch_stream=stream,
-        renderer=SimpleNamespace(height=8, width=12),
+        renderer=Renderer(),
     )
     with torch.cuda.stream(stream):
         base = torch.arange(16, dtype=torch.uint8, device="cuda").reshape(2, 2, 1, 1, 4)

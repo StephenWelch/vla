@@ -7,6 +7,38 @@ from ocbench_mjwarp.eval_video import RolloutRecorder, record_environment
 from ocbench_mjwarp.rollout import resolve_backend
 
 
+@pytest.mark.gpu
+def test_failed_frame_consumer_drains_gpu_before_releasing_slots():
+    import torch
+    from ocbench_mjwarp.environment import Simulation
+    from ocbench_mjwarp.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.rollout_frames import RolloutFrames
+
+    completed = torch.cuda.Event()
+
+    class FailingRecorder:
+        selected = True
+
+        def append(self, images, active):
+            torch.cuda._sleep(10_000_000)
+            completed.record()
+            raise RuntimeError("injected frame consumer failure")
+
+    sim = Simulation([83002], audit=False, image_size=(240, 320))
+    frames = RolloutFrames(sim, 1, None, "pyav", FailingRecorder(), EvaluationProfile())
+    try:
+        with pytest.raises(RuntimeError, match="injected frame consumer"):
+            frames.capture([True], decision=True)
+        assert completed.query()
+        with pytest.raises(RuntimeError, match="injected frame consumer"):
+            frames.close()
+        assert not frames.slots
+        assert frames.renderer.closed
+        assert sim.render()["front"].shape == (1, 240, 320, 3)
+    finally:
+        sim.close()
+
+
 def test_streaming_video_order_reset_and_bounded_queue(tmp_path):
     recorder = RolloutRecorder(tmp_path, 3)
     images = {k: np.zeros((2, 16, 16, 3), np.uint8) for k in ("front", "wrist")}
@@ -76,22 +108,35 @@ def test_native_video_wrapper_includes_initial_and_terminal_frames(tmp_path):
     assert recorder.counts == [2]
 
 
-def test_backend_is_explicit_until_promotion():
+@pytest.mark.parametrize(
+    "kind,ensemble,device,expected",
+    [
+        ("act", None, "cuda", "chunked"),
+        ("act", None, "cpu", "lerobot"),
+        ("act", 0.1, "cuda", "lerobot"),
+        ("smolvla", None, "cuda", "lerobot"),
+    ],
+)
+def test_backend_selection(kind, ensemble, device, expected):
     policy = SimpleNamespace(
-        config=SimpleNamespace(type="act", temporal_ensemble_coeff=None)
+        config=SimpleNamespace(type=kind, temporal_ensemble_coeff=ensemble),
+        parameters=lambda: iter([SimpleNamespace(device=SimpleNamespace(type=device))]),
     )
-    assert resolve_backend("chunked", policy) == "chunked"
-    assert resolve_backend("auto", policy) == "lerobot"
-
-    policy.config.temporal_ensemble_coeff = 0.1
-    with pytest.raises(ValueError, match="open-loop"):
-        resolve_backend("chunked", policy)
-    assert resolve_backend("auto", policy) == "lerobot"
+    assert resolve_backend("auto", policy) == expected
+    assert resolve_backend("lerobot", policy) == "lerobot"
+    if expected == "chunked":
+        assert resolve_backend("chunked", policy) == "chunked"
+    else:
+        with pytest.raises(ValueError, match="CUDA open-loop ACT"):
+            resolve_backend("chunked", policy)
+    with pytest.raises(ValueError, match="Unknown rollout backend"):
+        resolve_backend("invalid", policy)
 
 
 @pytest.mark.parametrize("execution_steps", [1, 2, 3])
+@pytest.mark.parametrize("post_mode", ["callable", "pipeline", "hook"])
 def test_chunk_loop_processes_once_per_decision_and_masks_finished_worlds(
-    monkeypatch, execution_steps
+    monkeypatch, execution_steps, post_mode
 ):
     from contextlib import nullcontext
 
@@ -118,6 +163,7 @@ def test_chunk_loop_processes_once_per_decision_and_masks_finished_worlds(
             return ("stack", "stack")
 
         def advance(self, action):
+            assert action.is_contiguous()
             actions_seen.append(action.numpy())
             self.tick += 1
             self.done |= self.tick >= np.array([2, 5])
@@ -164,6 +210,32 @@ def test_chunk_loop_processes_once_per_decision_and_masks_finished_worlds(
     )
     profile = SimpleNamespace(stage=lambda name: nullcontext())
     policy = Policy()
+    post_calls = []
+    post = lambda action: action * 3
+    if post_mode != "callable":
+        from lerobot.configs import FeatureType, NormalizationMode, PolicyFeature
+        from lerobot.processor import DataProcessorPipeline, UnnormalizerProcessorStep
+        from lerobot.processor.converters import (
+            policy_action_to_transition,
+            transition_to_policy_action,
+        )
+
+        post = DataProcessorPipeline(
+            steps=[
+                UnnormalizerProcessorStep(
+                    features={"action": PolicyFeature(FeatureType.ACTION, (7,))},
+                    norm_map={FeatureType.ACTION: NormalizationMode.MEAN_STD},
+                    stats={
+                        "action": {"mean": torch.zeros(7), "std": torch.full((7,), 3.0)}
+                    },
+                    eps=0,
+                )
+            ],
+            to_transition=policy_action_to_transition,
+            to_output=transition_to_policy_action,
+        )
+        if post_mode == "hook":
+            post.before_step_hooks.append(lambda *args: post_calls.append(args))
     result = chunked_evaluate(
         config,
         Env(),
@@ -171,11 +243,13 @@ def test_chunk_loop_processes_once_per_decision_and_masks_finished_worlds(
         lambda x: x,
         lambda x: x,
         preprocess,
-        lambda x: x * 3,
+        post,
         None,
         profile,
     )
     assert calls == list(range(0, 5, execution_steps)) * 2
+    if post_mode == "hook":
+        assert len(post_calls) == 10  # Preserve per-step hook semantics.
     assert [a[0, 0] for a in actions_seen] == list(np.arange(5) * 3) * 2
     assert [row["sum_reward"] for row in result["per_episode"]] == [1, 1, 1]
     assert [row["seed"] for row in result["per_episode"]] == [100, 101, 102]
@@ -184,72 +258,137 @@ def test_chunk_loop_processes_once_per_decision_and_masks_finished_worlds(
 
 
 @pytest.mark.gpu
-def test_device_steps_resets_and_history_match_reference():
+def test_policy_observation_matches_for_cpu_and_gpu_pixels():
     import torch
-    from ocbench_mjwarp.device_env import DeviceEnvironment
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
+    from ocbench_mjwarp.rollout import policy_observation
 
-    config = OCBenchEnvConfig(max_steps=55)
-    reference = OCBenchVectorEnv(config, 2)
-    fast = DeviceEnvironment(config, 2)
-    saved, repeated = [], []
-    actions = [np.full((2, 7), 0.01 * (t % 3 - 1), np.float32) for t in range(55)]
+    env = SimpleNamespace(
+        state=lambda: np.zeros((1, 18), np.float32),
+        call=lambda name: ("stack",),
+    )
+    pixels = np.arange(256, dtype=np.uint8).reshape(1, 16, 16, 1).repeat(3, axis=-1)
+    images = {name: pixels for name in ("front", "wrist")}
+    reference = policy_observation(env, images)
+    candidate = policy_observation(
+        env, {name: torch.from_numpy(pixels).cuda() for name in images}
+    )
+    for key, expected in reference.items():
+        if torch.is_tensor(expected):
+            torch.testing.assert_close(candidate[key].cpu(), expected, rtol=0, atol=0)
+        else:
+            assert candidate[key] == expected
+
+
+@pytest.mark.gpu
+def test_packed_state_is_exact_without_physics_or_rendering():
+    import torch
+    import warp as wp
+    from ocbench_mjwarp.device_env import DeviceEnvironment
+    from ocbench_mjwarp.environment import Simulation
+
+    rng = np.random.default_rng(42)
+    data = SimpleNamespace(
+        **{
+            name: wp.array(
+                rng.uniform(-0.8, 0.8, shape).astype(np.float32), device="cuda"
+            )
+            for name, shape in {
+                "qpos": (1024, 7),
+                "qvel": (1024, 7),
+                "site_xpos": (1024, 1, 3),
+                "site_xmat": (1024, 1, 9),
+            }.items()
+        }
+    )
+    sim = SimpleNamespace(
+        data=data,
+        torch_stream=wp.stream_to_torch(wp.get_stream("cuda")),
+        env=SimpleNamespace(
+            _arm_qpos_ids=np.arange(6),
+            _arm_dof_ids=np.arange(6),
+            _pinch_site_id=0,
+            _gripper_opening_joint_id=6,
+        ),
+    )
+    env = SimpleNamespace(
+        sim=sim,
+        views={k: wp.to_torch(getattr(data, k)) for k in ("qpos", "qvel")},
+    )
+    wp.synchronize()
+    with torch.inference_mode():
+        np.testing.assert_array_equal(
+            DeviceEnvironment.state(env), Simulation.state(sim)
+        )
+
+
+@pytest.mark.gpu
+def test_device_steps_resets_and_history(monkeypatch):
+    import torch
+    from ocbench_mjwarp import collect
+    from ocbench_mjwarp.device_env import DeviceEnvironment
+    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig
+
+    # Independent physics trajectories are not reproducible, even between two
+    # reference runs. Check bookkeeping against this run's physical states;
+    # benchmark-eval separately reports independent trajectory differences.
+    env = DeviceEnvironment(OCBenchEnvConfig(max_steps=55), 2)
+    histories = []
+    stable_stack = collect.stable_stack
+
+    def capture_history(sim, episode):
+        histories.append(episode["sim/qpos"].copy())
+        return stable_stack(sim, episode)
+
+    monkeypatch.setattr(collect, "stable_stack", capture_history)
     try:
-        for target in (saved, repeated):
-            reference.reset(seed=[83002, 83003])
-            reference.done[0] = True  # Exercise the reference frozen-world path.
-            for action in actions:
-                observation, reward, term, trunc, _ = reference.step(action)
-                target.append(
-                    (
-                        observation["agent_pos"],
-                        reward,
-                        term,
-                        trunc,
-                        reference.sim.data.qpos.numpy().copy(),
-                    )
-                )
-        records = reference.records[-1:]
-        reference.close()
-        q_tolerance = max(
-            1e-6, 8 * max(np.abs(a[4] - b[4]).max() for a, b in zip(saved, repeated))
-        )
-        state_tolerance = max(
-            1e-6, 8 * max(np.abs(a[0] - b[0]).max() for a, b in zip(saved, repeated))
-        )
         for _ in range(2):
-            fast.reset(seed=[83002, 83003])
-            fast.done[0] = True
-            for action, expected in zip(actions, saved, strict=True):
-                result = fast.advance(torch.tensor(action, device="cuda"))
-                for actual, value in zip(result, expected[1:4], strict=True):
-                    np.testing.assert_array_equal(actual, value)
-                np.testing.assert_allclose(
-                    fast.sim.data.qpos.numpy(), expected[4], atol=q_tolerance, rtol=0
+            env.reset(seed=[83002, 83003])
+            assert env.tick == 0
+            assert not env.done.any()
+            np.testing.assert_array_equal(env.steps, 0)
+            np.testing.assert_array_equal(env.gpu_peak.cpu().numpy(), 0)
+            env.done[0] = True
+            frozen = env.sim.snapshot()
+            states = [frozen["qpos"][1].copy()]
+            count = len(histories)
+            for tick in range(55):
+                action = torch.full((2, 7), 0.01 * (tick % 3 - 1), device="cuda")
+                reward, term, trunc = env.advance(action)
+                states.append(env.sim.data.qpos.numpy()[1].copy())
+                assert not term.any()
+                np.testing.assert_array_equal(trunc, [False, tick == 54])
+                np.testing.assert_array_equal(reward, 0)
+                np.testing.assert_array_equal(env.steps, [0, tick + 1])
+                for key, value in env.sim.snapshot().items():
+                    np.testing.assert_array_equal(value[0], frozen[key][0])
+                np.testing.assert_array_equal(env.state(), env.sim.state())
+                # Assert the entire ordered ring after wrapping, not just its size.
+                length = min(tick + 2, 51)
+                indices = [(env.tick - length + 1 + i) % 51 for i in range(length)]
+                np.testing.assert_array_equal(
+                    env.history_gpu[indices, 1].cpu().numpy(), states[-length:]
                 )
-                np.testing.assert_allclose(
-                    fast.state(), expected[0], atol=state_tolerance, rtol=0
-                )
-                # State packing is checked independently of physics repeatability.
-                np.testing.assert_allclose(
-                    fast.state(), fast.sim.state(), atol=1e-7, rtol=1e-6
-                )
-            for key, value in records[0].items():
-                if key == "peak_penetration":
-                    np.testing.assert_allclose(fast.records[-1][key], value, atol=1e-6)
-                else:
-                    assert fast.records[-1][key] == value
+            assert len(histories) == count + 1
+            np.testing.assert_array_equal(histories[-1], states[-51:])
+            record = env.records[-1]
+            assert record["seed"] == 83003
+            assert record["steps"] == 55
+            assert record["truncated"]
+            stable = stable_stack(env.sim, {"sim/qpos": np.asarray(states[-51:])})
+            assert record["stable_stack"] == stable["valid"]
+            assert record["stable_stack_failures"] == stable["failures"]
     finally:
-        reference.close()
-        fast.close()
+        env.close()
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("batch", [1, 2, 4])
-def test_temporal_frames_are_pixel_exact_for_identical_states(batch):
+@pytest.mark.parametrize("compressed", [False, True], ids=["raw", "compressed"])
+def test_temporal_frames_are_pixel_exact_for_identical_states(batch, compressed):
+    import torch
+    from ocbench.mjwarp.rendering import BatchRenderer
     from ocbench_mjwarp.environment import Simulation
     from ocbench_mjwarp.eval_profile import EvaluationProfile
-    from ocbench_mjwarp.rendering import BatchRenderer
     from ocbench_mjwarp.rollout_frames import RolloutFrames
     from ocbench_mjwarp.video_codec import LiveVideoCodec, encoder_options
 
@@ -257,18 +396,25 @@ def test_temporal_frames_are_pixel_exact_for_identical_states(batch):
     sim.env._use_cuda_graph = (
         False  # This test restores states without stepping physics.
     )
-    sim.renderer = BatchRenderer(sim)
-    reference = LiveVideoCodec(1, sim.torch_stream, encoder_options())
+    sim.renderer = BatchRenderer(sim.env, stream=sim.stream)
+    reference = (
+        LiveVideoCodec(1, sim.torch_stream, encoder_options()) if compressed else None
+    )
     profile = EvaluationProfile()
     recorded = []
-    recorder = SimpleNamespace(append=lambda images, active: recorded.append(images))
-    frames = RolloutFrames(sim, batch, encoder_options(), "pyav", recorder, profile)
+    recorder = SimpleNamespace(
+        selected={0: 0}, append=lambda images, active: recorded.append(images)
+    )
+    frames = RolloutFrames(
+        sim, batch, encoder_options() if compressed else None, "pyav", recorder, profile
+    )
     states = sim.snapshot()
     try:
         for episode in range(2):
             if episode:
-                reference.close()
-                reference = LiveVideoCodec(1, sim.torch_stream, encoder_options())
+                if reference:
+                    reference.close()
+                    reference = LiveVideoCodec(1, sim.torch_stream, encoder_options())
                 frames.reset()
             expected = []
             recorded.clear()
@@ -279,15 +425,23 @@ def test_temporal_frames_are_pixel_exact_for_identical_states(batch):
                 import mujoco_warp as mjw
 
                 mjw.step(sim.model, sim.data)
-                expected.append(reference(sim.renderer.render(device=True)))
+                expected.append(
+                    reference(sim.renderer.render(device=True))
+                    if reference
+                    else sim.renderer.render()
+                )
                 frames.capture([True], decision=tick in (0, 5, 9))
             assert len(recorded) == len(expected)
             for actual, saved in zip(recorded, expected, strict=True):
                 for camera in ("front", "wrist"):
-                    np.testing.assert_array_equal(actual[camera], saved[camera])
+                    pixels = actual[camera]
+                    if torch.is_tensor(pixels):
+                        pixels = pixels.cpu().numpy()
+                    np.testing.assert_array_equal(pixels, saved[camera])
     finally:
         frames.close()
-        reference.close()
+        if reference:
+            reference.close()
         profile.close()
         sim.close()
 
@@ -298,7 +452,7 @@ def test_temporal_frames_are_pixel_exact_for_identical_states(batch):
     [(False, False), (True, False), (False, True), (True, True)],
 )
 @pytest.mark.parametrize("image_size", [(480, 640), (240, 320)])
-def test_real_act_reference_and_chunked_actions(
+def test_real_act_chunk_execution_on_shared_decision_inputs(
     tmp_path, absolute, per_timestep, image_size
 ):
     import json
@@ -380,10 +534,32 @@ def test_real_act_reference_and_chunked_actions(
         max_steps=27,
         image_size=image_size,
     )
-    traces, metrics = [], []
+    traces, metrics, decision_inputs = [], [], []
+    predict = policy.predict_action_chunk
     for trial, backend in enumerate(("lerobot", "lerobot", "chunked")):
+        decision_index = 0
+
+        def shared_predict(observation, trial=trial):
+            nonlocal decision_index
+            if trial == 0:
+                decision_inputs.append(
+                    {
+                        key: value.clone() if torch.is_tensor(value) else value
+                        for key, value in observation.items()
+                    }
+                )
+            elif decision_index:
+                # Test queue/chunk execution on the same decision input. Feeding
+                # independent physics drift back into ACT tests simulator
+                # repeatability instead, even with a loose action tolerance.
+                observation = decision_inputs[decision_index]
+            decision_index += 1
+            return predict(observation)
+
+        policy.predict_action_chunk = shared_predict
         trace = []
         config = EvalConfig(
+            protocol="dataset",
             checkpoint=tmp_path,
             output=tmp_path / str(trial),
             dataset=tmp_path,
@@ -396,16 +572,17 @@ def test_real_act_reference_and_chunked_actions(
             render_batch_frames=4 if backend == "chunked" else 1,
         )
         metrics.append(evaluate_task(config, env, policy, pre, post, 2, trace=trace))
+        assert decision_index == 2
         traces.append(trace)
+    policy.predict_action_chunk = predict
     assert all(len(trace) == 27 for trace in traces)
     reference, repeat, actual = [
         np.stack([r["action"] for r in trace]) for trace in traces
     ]
-    # Identical reset observations must produce identical first chunks. Later
-    # decisions include the simulator's independently measured repeatability.
-    np.testing.assert_allclose(actual[:25], reference[:25], atol=1e-7, rtol=0)
-    tolerance = max(1e-6, 8 * float(np.abs(reference - repeat).max()))
-    np.testing.assert_allclose(actual, reference, atol=tolerance, rtol=0)
+    # First chunks still use each backend's live reset observation. Subsequent
+    # chunks use recorded inputs, with strict action checks at every offset.
+    np.testing.assert_allclose(repeat, reference, atol=1e-7, rtol=0)
+    np.testing.assert_allclose(actual, reference, atol=1e-7, rtol=0)
     for a, b in zip(traces[0], traces[2], strict=True):
         np.testing.assert_array_equal(a["done"], b["done"])
     for name in (
@@ -423,3 +600,145 @@ def test_real_act_reference_and_chunked_actions(
         assert result["performance"]["video_queue_peak"] <= 4
     assert metrics[2]["performance"]["stage_calls"]["inference"] == 2
     assert post.steps[-1].device == "cpu"  # Evaluation did not mutate saved processors.
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_size", [(240, 320), (480, 640)], ids=["320", "640"])
+def test_four_world_compressed_temporal_observations_match_reference(image_size):
+    """Eight NVENC sessions, chunk boundaries, world order, and codec resets."""
+    import torch
+    import warp as wp
+    from ocbench.mjwarp.rendering import RENDER_FIELDS, BatchRenderer
+    from ocbench_mjwarp.environment import Simulation
+    from ocbench_mjwarp.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.rollout_frames import RolloutFrames
+    from ocbench_mjwarp.video_codec import LiveVideoCodec, encoder_options
+
+    sim = Simulation([83000, 83002, 83003, 83004], audit=False, image_size=image_size)
+    sim.env._use_cuda_graph = False
+    sim.renderer = BatchRenderer(sim.env, stream=sim.stream)
+    profile = EvaluationProfile()
+    snapshots, expected = [], []
+    codec, frames = None, None
+    recorded = []
+    recorder = SimpleNamespace(
+        selected={0: 0},
+        append=lambda images, active: (
+            recorded.append(images) if recorder.selected else None
+        ),
+    )
+    try:
+        # Reference and candidate codecs run serially: four worlds already use
+        # all eight encoder sessions. Preserve exact transforms, not just qpos.
+        codec = LiveVideoCodec(
+            4, sim.torch_stream, encoder_options(), image_size=sim.image_size
+        )
+        for tick in range(28):
+            sim.env.step_joint_actions_gpu(
+                wp.array(
+                    np.full((4, 7), 0.01 * (tick % 3 - 1), np.float32),
+                    device=sim.warp_device,
+                ),
+                wp.zeros(4, dtype=wp.int32, device=sim.warp_device),
+            )
+            snapshots.append(
+                {k: getattr(sim.data, k).numpy().copy() for k in RENDER_FIELDS}
+            )
+            expected.append(codec(sim.renderer.render(device=True)))
+        codec.close()
+        codec = None
+        frames = RolloutFrames(sim, 4, encoder_options(), "pyav", recorder, profile)
+        for episode in range(3):
+            # After recorded batches, the same worker must also return current
+            # decision images when intermediate RGB conversion is disabled.
+            if episode == 2:
+                recorder.selected = {}
+            if episode:
+                frames.reset()
+            recorded.clear()
+            for tick, state in enumerate(snapshots):
+                for key, value in state.items():
+                    target = getattr(sim.data, key)
+                    wp.copy(
+                        target,
+                        wp.array(value, dtype=target.dtype, device=sim.warp_device),
+                    )
+                images = frames.capture(np.ones(4, bool), decision=tick in (0, 25, 27))
+                assert (images is not None) == (tick in (0, 25, 27))
+                if images is not None:
+                    for camera in ("front", "wrist"):
+                        np.testing.assert_array_equal(
+                            images[camera], expected[tick][camera]
+                        )
+            if episode == 2:
+                assert recorded == []
+                assert not frames.pending
+                assert not frames.codec.pending
+                continue
+            assert len(recorded) == len(expected)
+            for actual, reference in zip(recorded, expected, strict=True):
+                for camera in ("front", "wrist"):
+                    np.testing.assert_array_equal(actual[camera], reference[camera])
+        torch.cuda.synchronize()
+    finally:
+        if frames:
+            frames.close()
+        if codec:
+            codec.close()
+        profile.close()
+        sim.close()
+
+
+@pytest.mark.gpu
+def test_device_contact_thresholds_match_reference(monkeypatch):
+    """Float32 contact depths must use the reference's float64 audit limits."""
+    import torch
+    import warp as wp
+    from ocbench_mjwarp.device_env import DeviceEnvironment
+    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
+
+    limits = np.array([0.001, 0.003], dtype=np.float32)
+    depths = np.array(
+        [
+            [0, 0],
+            [np.nextafter(limits[0], np.float32(0)), 0],
+            [limits[0], 0],
+            [0, np.nextafter(limits[1], np.float32(0))],
+            [0, limits[1]],
+            [np.nan, 0],
+            [0, np.inf],
+        ],
+        dtype=np.float32,
+    )
+    expected = (depths.astype(np.float64) <= [0.001, 0.003]).all(1)
+    action = np.zeros((len(depths), 7), np.float32)
+    config = OCBenchEnvConfig(max_steps=5)
+    outcomes = []
+    for cls in (OCBenchVectorEnv, DeviceEnvironment):
+        env = cls(config, len(depths))
+        env.defer_observations = True
+        monkeypatch.setattr(env, "observation", lambda: None)
+        try:
+            env.reset(seed=list(range(83000, 83000 + len(depths))))
+
+            env.sim.env.set_joint_action_control_gpu(
+                wp.array(action, dtype=float, device=env.sim.warp_device)
+            )
+
+            def fixed_contacts(action, done, *, arm_mode, gripper_mode, env=env):
+                assert arm_mode == gripper_mode == "delta"
+                wp.copy(env.sim.depth, wp.array(depths, device=env.sim.warp_device))
+                env.sim.env._gpu_healthy.fill_(1)
+                env.sim.env._gpu_success.zero_()
+                env.sim.data.overflow.zero_()
+
+            monkeypatch.setattr(env.sim.env, "step_joint_actions_gpu", fixed_contacts)
+            if cls is DeviceEnvironment:
+                env.advance(torch.from_numpy(action).cuda())
+            else:
+                env.step(action)
+            outcomes.append(env.valid.copy())
+            np.testing.assert_array_equal(env.valid, expected, err_msg=cls.__name__)
+        finally:
+            env.close()
+    np.testing.assert_array_equal(*outcomes)

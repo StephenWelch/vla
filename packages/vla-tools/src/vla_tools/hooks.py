@@ -365,13 +365,16 @@ def install_hooks(
                 finally:
                     datasets[name].image_transforms = transforms
             if step % settings["rollout_eval_freq"] == 0 or step == settings["steps"]:
-                for name in parts:
-                    task = split[name][0]
-                    seeds = sorted({r["seed"] for r in split[name]})[
-                        : settings["eval_episodes"]
-                    ]
-                    if settings.get(f"{name}_eval_seeds") is not None:
-                        seeds = settings[f"{name}_eval_seeds"]
+                benchmark = settings.get("eval_protocol") == "ocbench"
+                for name in ("evaluation",) if benchmark else parts:
+                    task = split["train" if benchmark else name][0]
+                    seeds = None
+                    if not benchmark:
+                        seeds = sorted({r["seed"] for r in split[name]})[
+                            : settings["eval_episodes"]
+                        ]
+                        if settings.get(f"{name}_eval_seeds") is not None:
+                            seeds = settings[f"{name}_eval_seeds"]
                     torch.manual_seed(settings["seed"])
                     random.seed(settings["seed"])
                     np.random.seed(settings["seed"])
@@ -403,6 +406,8 @@ def install_hooks(
                                 "observation_decoder",
                                 "render_batch_frames",
                                 "performance",
+                                "protocol",
+                                "ocbench",
                             )
                             if key in metrics
                         },
@@ -419,6 +424,12 @@ def install_hooks(
                             )
                         },
                     }
+                    if records and all("audited_success" in r for r in records):
+                        report[f"{name}/rollout"]["pc_audited_success"] = (
+                            100
+                            * sum(r["audited_success"] for r in records)
+                            / len(records)
+                        )
                     if records and all("stable_stack" in r for r in records):
                         report[f"{name}/rollout"]["pc_stable_stack"] = (
                             100 * sum(r["stable_stack"] for r in records) / len(records)
@@ -485,12 +496,14 @@ def install_hooks(
 
 
 def retain_checkpoints(output, latest, report):
-    """Keep resumable latest and the best validation checkpoint, recording ties."""
+    """Keep latest and best rollout checkpoint; break ties with probe loss."""
     import shutil
 
     best_path = output / "best.json"
-    if "val/rollout" in report:
-        score = [report["val/rollout"]["pc_success"], -report["val/probe"]["loss"]]
+    rollout = report.get("evaluation/rollout", report.get("val/rollout"))
+    probe = report.get("val/probe", report.get("train/probe"))
+    if rollout is not None and probe is not None:
+        score = [rollout["pc_success"], -probe["loss"]]
         best = json.loads(best_path.read_text()) if best_path.exists() else None
         if best is None or score > best["score"]:
             best_path.write_text(

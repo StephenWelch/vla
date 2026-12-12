@@ -10,39 +10,17 @@ import numpy as np
 import torch
 from lerobot.configs.video import RGBEncoderConfig
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
+from ocbench.mjwarp.rendering import image_shape
 from vla_tools.encoding import EpisodeVideoEncoder, save_encoded_episode
 from vla_tools.tracking import write_json
 
-from .config import ACTION, FIELDS
-from .dataset import dataset_features
+from .config import ACTION
+from .dataset import dataset_features, replay_images, replay_renderer
 from .environment import Simulation
 from .episodes import imported, load_arrays, select_episodes
-from .rendering import image_shape
 
 VIEWS = ("front", "wrist")
 KEYS = [f"observation.images.{v}" for v in VIEWS]
-
-
-def replay_images(sim, arrays, frames=None):
-    """Yield one GPU batch; completed worlds hold their last observation."""
-    lengths = [len(a["action"]) for a in arrays]
-    for tick in range(max(lengths) if frames is None else frames):
-        indices = [
-            min(tick, n - 1)
-            if frames is None
-            else round(tick * (n - 1) / max(1, frames - 1))
-            for n in lengths
-        ]
-        sim.restore(
-            {
-                k: np.stack(
-                    [a[f"sim/{k}"][i] for a, i in zip(arrays, indices, strict=True)]
-                )
-                for k in FIELDS
-            },
-            forward=False,
-        )
-        yield tick, sim.render()
 
 
 def episode_buffer(dataset, row, arrays):
@@ -349,7 +327,7 @@ def materialize(config):
             else:
                 sim.reset_render(seeds)
             timings["setup_seconds"] += time.perf_counter() - stamp
-            encoders, pipeline = [], None
+            encoders, pipeline, replay = [], None, None
             scratch = output / ".encoding" / f"batch-{offset:06d}"
             try:
                 if scratch.exists():
@@ -357,9 +335,8 @@ def materialize(config):
                 stamp = time.perf_counter()
                 if gpu:
                     from .async_video import AsyncVideoPipeline
-                    from .gpu_video import DeviceReplay
 
-                    replay = DeviceReplay(
+                    replay = replay_renderer(
                         sim, arrays, render_batch_frames=config.render_batch_frames
                     )
                     pipeline = AsyncVideoPipeline(
@@ -378,7 +355,6 @@ def materialize(config):
                         if tick % (config.render_batch_frames * 25) == 0:
                             progress("render", True, offset=offset, frame=tick)
                     encoders = pipeline.finish()
-                    del replay
                 else:
                     for row in batch:
                         encoder = EpisodeVideoEncoder(
@@ -408,9 +384,13 @@ def materialize(config):
                 profile = sim.renderer.profile
                 metrics = dict(pipeline.metrics) if pipeline is not None else None
             finally:
-                if pipeline is not None:
-                    pipeline.close()
-                    pipeline = None
+                try:
+                    if pipeline is not None:
+                        pipeline.close()
+                        pipeline = None
+                finally:
+                    if replay is not None:
+                        replay.close()
                 for encoder in encoders:
                     encoder.close()
                 encoders.clear()

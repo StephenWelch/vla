@@ -1,118 +1,14 @@
-"""GPU replay and CUDA-input video encoding used by production export."""
+"""CUDA-input video encoding used by production export."""
 
 import time
 from fractions import Fraction
-from typing import Any
 
 import av
-import mujoco_warp as mjw
-import numpy as np
-import torch
-import warp as wp
 from lerobot.datasets.compute_stats import RunningQuantileStats
 
-from .config import FIELDS
-from .rendering import BatchRenderer
 from .video_codec import create_encoder, encoder_options
 
 KEYS = ("observation.images.front", "observation.images.wrist")
-
-
-@wp.kernel
-def restore_frame(
-    states: wp.array2d(dtype=Any),
-    dest: wp.array(dtype=Any),
-    tick: wp.array(dtype=wp.int32),
-):
-    i = wp.tid()
-    dest[i] = states[tick[0], i]
-
-
-class DeviceReplay:
-    """Upload trajectories once; map consecutive timestamps to rendering worlds.
-
-    Worlds are ordered timestamp-major, then episode. End states are padded;
-    the async consumer exports only each episode's actual frames.
-    """
-
-    def __init__(self, sim, arrays, graph=False, render_batch_frames=1):
-        self.sim = sim
-        self.render_batch_frames = render_batch_frames
-        if sim.worlds != len(arrays) * render_batch_frames:
-            raise ValueError(
-                "Simulation worlds must match episodes times temporal batch"
-            )
-        if graph and render_batch_frames != 1:
-            raise ValueError("Temporal batching does not support CUDA graph replay")
-        self.length = max(len(a["action"]) for a in arrays)
-        self.dest = {k: wp.to_torch(getattr(sim.data, k)) for k in FIELDS}
-        with torch.cuda.stream(sim.torch_stream):
-            self.states = {
-                k: torch.as_tensor(
-                    np.stack(
-                        [
-                            a[f"sim/{k}"][
-                                np.minimum(
-                                    np.arange(self.length + render_batch_frames - 1),
-                                    len(a["action"]) - 1,
-                                )
-                            ]
-                            for a in arrays
-                        ],
-                        axis=1,
-                    ),
-                    dtype=self.dest[k].dtype,
-                    device=self.dest[k].device,
-                )
-                for k in FIELDS
-            }
-        if sim.renderer is None:
-            sim.renderer = BatchRenderer(sim)
-        self.graph = None
-        if graph:
-            self.tick = wp.zeros(1, dtype=wp.int32, device=sim.warp_device)
-            self.inputs = {
-                k: wp.from_torch(v.reshape(self.length, -1))
-                for k, v in self.states.items()
-            }
-            self.outputs = {
-                k: wp.from_torch(v.reshape(-1)) for k, v in self.dest.items()
-            }
-            self.launch()
-            wp.synchronize_stream(sim.stream)
-            with wp.ScopedCapture(stream=sim.stream) as capture:
-                self.launch()
-            self.graph = capture.graph
-
-    def launch(self):
-        with wp.ScopedStream(self.sim.stream):
-            for k in FIELDS:
-                wp.launch(
-                    restore_frame,
-                    dim=self.outputs[k].size,
-                    inputs=[self.inputs[k], self.outputs[k], self.tick],
-                    device=self.sim.warp_device,
-                )
-            mjw.kinematics(self.sim.model, self.sim.data)
-            self.pixels = self.sim.renderer.render(device=True)
-
-    def render(self, tick):
-        sim = self.sim
-        if self.graph is not None:
-            with wp.ScopedStream(sim.stream):
-                self.tick.fill_(tick)
-                wp.capture_launch(self.graph, stream=sim.stream)
-            return self.pixels
-        with torch.cuda.stream(sim.torch_stream):
-            for k in FIELDS:
-                self.dest[k].copy_(
-                    self.states[k][tick : tick + self.render_batch_frames].reshape_as(
-                        self.dest[k]
-                    )
-                )
-        with wp.ScopedStream(sim.stream):
-            mjw.kinematics(sim.model, sim.data)
-        return sim.renderer.render(device=True)
 
 
 class DeviceEncoder:

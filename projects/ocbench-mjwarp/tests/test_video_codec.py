@@ -10,6 +10,37 @@ from ocbench_mjwarp.video_codec import (
 )
 
 
+def test_camera_failure_waits_for_other_buffer_readers():
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+    from time import sleep
+    from types import SimpleNamespace
+
+    barrier, finished = Barrier(2), Event()
+    codec = LiveVideoCodec.__new__(LiveVideoCodec)
+    codec.stream = SimpleNamespace(synchronize=lambda: None)
+    codec.pending = deque()
+    codec.encoders, codec.decoders = [None, None], [None, None]
+    codec.pool = ThreadPoolExecutor(max_workers=2)
+
+    def camera(frame, encoder, decoder, flush):
+        barrier.wait(timeout=5)
+        if frame == 0:
+            raise RuntimeError("injected camera failure")
+        sleep(0.05)
+        finished.set()
+        return []
+
+    codec._camera = camera
+    try:
+        with pytest.raises(RuntimeError, match="injected camera failure"):
+            codec.feed(SimpleNamespace(flatten=lambda *args: [0, 1]))
+        assert finished.is_set()
+    finally:
+        codec.close()
+
+
 def test_dataset_encoding_requires_known_export(tmp_path):
     assert dataset_encoding(tmp_path, "none") is None
     manifest = {
@@ -142,3 +173,53 @@ def test_low_resolution_compressed_eval_and_temporal_render():
             frames.close()
         env.close()
         profile.close()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_size", [(240, 320), (480, 640)])
+@pytest.mark.parametrize("backend,workers", [("pyav", 1), ("pyav", 4), ("nvdec", 1)])
+def test_selective_rgb_is_pixel_exact_and_preserves_codec_history(
+    image_size, backend, workers
+):
+    import torch
+
+    stream = torch.cuda.Stream()
+    rng = np.random.default_rng(37)
+    base = rng.integers(0, 256, (2, 2, *image_size, 4), np.uint8)
+    base[..., 3] = 255
+    reference = LiveVideoCodec(2, stream, encoder_options(), image_size=image_size)
+    candidate = LiveVideoCodec(
+        2,
+        stream,
+        encoder_options(),
+        decoder=backend,
+        image_size=image_size,
+        workers=workers,
+    )
+    decisions = {0, 25, 50, 60}
+    expected, actual = [], []
+    try:
+        for tick in range(61):
+            with torch.cuda.stream(stream):
+                pixels = torch.tensor(np.roll(base, tick * 3, axis=3), device="cuda")
+            stream.synchronize()
+            expected.append(reference(pixels))
+            actual.extend(
+                candidate.feed(
+                    pixels, flush=tick in decisions, keep_rgb=tick in decisions
+                )
+            )
+        assert len(actual) == len(expected)
+        for tick, images in enumerate(actual):
+            if tick not in decisions:
+                assert images is None
+            else:
+                for camera in ("front", "wrist"):
+                    value = images[camera]
+                    if torch.is_tensor(value):
+                        value = value.cpu().numpy()
+                    np.testing.assert_array_equal(value, expected[tick][camera])
+        assert not candidate.pending
+    finally:
+        reference.close()
+        candidate.close()

@@ -6,8 +6,8 @@ import pytest
 @pytest.mark.parametrize("graph,batch", [(False, 1), (True, 1), (False, 2), (False, 4)])
 def test_device_replay_matches_host_with_unequal_lengths(graph, batch):
     from ocbench_mjwarp.config import FIELDS
+    from ocbench_mjwarp.dataset import replay_renderer
     from ocbench_mjwarp.environment import Simulation
-    from ocbench_mjwarp.gpu_video import DeviceReplay
 
     sim = Simulation([83000, 83001] * batch, audit=False)
     try:
@@ -21,7 +21,7 @@ def test_device_replay_matches_host_with_unequal_lengths(graph, batch):
             episode["action"] = np.zeros((length, 7), dtype=np.float32)
             episode["sim/qpos"][:, 0] += np.arange(length) * 0.1
             arrays.append(episode)
-        replay = DeviceReplay(sim, arrays, graph=graph, render_batch_frames=batch)
+        replay = replay_renderer(sim, arrays, graph=graph, render_batch_frames=batch)
         for tick in (2, 0, 1):
             sim.restore(
                 {
@@ -50,8 +50,8 @@ def test_device_replay_matches_host_with_unequal_lengths(graph, batch):
 @pytest.mark.parametrize("image_size", [(480, 640), (240, 320)])
 def test_reused_context_matches_fresh_episode_states(image_size):
     from ocbench_mjwarp.config import FIELDS
+    from ocbench_mjwarp.dataset import replay_renderer
     from ocbench_mjwarp.environment import Simulation
-    from ocbench_mjwarp.gpu_video import DeviceReplay
 
     reused = Simulation([83000, 83001] * 4, audit=False, image_size=image_size)
     try:
@@ -71,8 +71,8 @@ def test_reused_context_matches_fresh_episode_states(image_size):
                     a["sim/qpos"][:, 0] += np.arange(n) * 0.03
                     a["action"] = np.zeros((n, 7), np.float32)
                     arrays.append(a)
-                reference = DeviceReplay(fresh, arrays, render_batch_frames=4)
-                actual = DeviceReplay(reused, arrays, render_batch_frames=4)
+                reference = replay_renderer(fresh, arrays, render_batch_frames=4)
+                actual = replay_renderer(reused, arrays, render_batch_frames=4)
                 for tick in (0, 4):
                     expected_gpu = reference.render(tick)
                     fresh.torch_stream.synchronize()

@@ -88,7 +88,10 @@ def test_loss_probe_weights_partial_batches():
 
 
 @pytest.mark.parametrize("overfit", [False, True])
-def test_checkpoint_probe_preserves_rng_mode_and_queues(monkeypatch, tmp_path, overfit):
+@pytest.mark.parametrize("benchmark", [False, True])
+def test_checkpoint_probe_preserves_rng_mode_and_queues(
+    monkeypatch, tmp_path, overfit, benchmark
+):
     import random
     from collections import deque
     from types import SimpleNamespace
@@ -189,10 +192,30 @@ def test_checkpoint_probe_preserves_rng_mode_and_queues(monkeypatch, tmp_path, o
         "seed": 1000,
         "probe_frames": 2,
         "batch_size": 2,
-        "rollout_eval_freq": 4,
+        "rollout_eval_freq": 2 if benchmark else 4,
         "steps": 4,
+        "eval_protocol": "ocbench" if benchmark else "dataset",
+        "eval_episodes": 200,
     }
-    install_hooks(trainer, settings)
+    calls = []
+
+    def rollout(*args):
+        calls.append(args)
+        assert args[3] is None and args[4] == "evaluation"
+        row = {
+            "success": True,
+            "task_success": True,
+            "contact_valid": False,
+            "physics_valid": True,
+            "truncated": False,
+            "audited_success": False,
+        }
+        return {
+            "per_episode": [row.copy() for _ in range(200)],
+            "ocbench": {"success": 1},
+        }
+
+    install_hooks(trainer, settings, evaluate_rollout=rollout)
     policy = Policy()
     train, _ = trainer.make_train_eval_datasets(
         SimpleNamespace(
@@ -216,10 +239,19 @@ def test_checkpoint_probe_preserves_rng_mode_and_queues(monkeypatch, tmp_path, o
         torch.cuda.get_rng_state_all(),
     )
     trainer.save_checkpoint(
-        step=2, policy=policy, checkpoint_dir=checkpoint, preprocessor=lambda x: x
+        step=2,
+        policy=policy,
+        checkpoint_dir=checkpoint,
+        preprocessor=lambda x: x,
+        postprocessor=lambda x: x,
     )
     report = json.loads((tmp_path / "metrics/000002.json").read_text())
     assert ("val/probe" in report) != overfit
+    assert len(calls) == int(benchmark)
+    if benchmark:
+        assert len(report["evaluation/rollout"]["episodes"]) == 200
+        assert report["evaluation/rollout"]["pc_audited_success"] == 0
+        assert "train/rollout" not in report and "val/rollout" not in report
     assert policy.training
     assert policy._queues["action"][0].item() == 7
     assert random.getstate() == before[0]
@@ -230,7 +262,11 @@ def test_checkpoint_probe_preserves_rng_mode_and_queues(monkeypatch, tmp_path, o
         for a, b in zip(torch.cuda.get_rng_state_all(), before[3], strict=True)
     )
     trainer.save_checkpoint(
-        step=2, policy=policy, checkpoint_dir=checkpoint, preprocessor=lambda x: x
+        step=2,
+        policy=policy,
+        checkpoint_dir=checkpoint,
+        preprocessor=lambda x: x,
+        postprocessor=lambda x: x,
     )
     assert len((tmp_path / "metrics.jsonl").read_text().splitlines()) == 1
 
@@ -245,3 +281,23 @@ def test_single_episode_overfit_is_not_validation(tmp_path):
         scene_split(tmp_path, fraction=0, episodes=[0, 1], overfit=True)
     with pytest.raises(ValueError, match="exactly one"):
         scene_split(tmp_path, episodes=[1], overfit=True)
+
+
+def test_native_benchmark_selects_best_checkpoint_with_loss_tiebreak(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    first, second = checkpoints / "001000", checkpoints / "002000"
+    first.mkdir(parents=True)
+    report = {
+        "step": 1000,
+        "evaluation/rollout": {"pc_success": 50},
+        "train/probe": {"loss": 1},
+    }
+    retain_checkpoints(tmp_path, first, report)
+    second.mkdir()
+    retain_checkpoints(
+        tmp_path,
+        second,
+        {**report, "step": 2000, "evaluation/rollout": {"pc_success": 60}},
+    )
+    assert json.loads((tmp_path / "best.json").read_text())["checkpoint"] == str(second)
+    assert not first.exists() and second.exists()

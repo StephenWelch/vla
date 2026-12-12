@@ -201,3 +201,48 @@ def test_corrupt_checkpoint_is_preserved_and_skipped(tmp_path):
     chosen = latest_checkpoint(tmp_path)
     assert checkpoint_step(chosen) == 1
     assert broken.read_bytes() == b"\0" * 65
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_ocbench_reference_metric_names(sdk, tmp_path, periodic):
+    _, run = sdk
+    tracker = Tracker(tmp_path, WandbConfig(enable=True, mode="offline"), "eval")
+    reference = {
+        "success": 0.5,
+        "failure": 0.0,
+        "healthy": 1.0,
+        "episode.return": 0.5,
+        "episode.length": 1000.0,
+        "episode.final_reward": 0.5,
+        "episode.duration": 20.0,
+        "mean_steps": 1000.0,
+        "mean_success_steps": 500.0,
+        "throughput": 1.25,
+        "success_weighted_speed": 2.5,
+    }
+    metrics = {
+        "ocbench": reference,
+        "aggregated": {"pc_success": 50},
+        "per_episode": [],
+    }
+    report = (
+        {"evaluation/rollout": {"ocbench": reference, "episodes": []}}
+        if periodic
+        else {"tasks": {"2": metrics}}
+    )
+    evaluation_log(tracker, report, tmp_path, 5000)
+    payload = run.log.call_args.args[0]
+    for key, value in reference.items():
+        assert payload[f"evaluation/{key}"] == value
+
+
+def test_reference_undefined_success_length_is_logged_as_nan():
+    import math
+
+    from vla_tools.tracking import scalars
+
+    values = scalars(
+        {"evaluation": {"mean_success_steps": float("nan"), "invalid": float("nan")}}
+    )
+    assert math.isnan(values["evaluation/mean_success_steps"])
+    assert "evaluation/invalid" not in values

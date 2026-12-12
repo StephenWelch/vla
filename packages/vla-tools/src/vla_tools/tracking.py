@@ -60,7 +60,11 @@ def scalars(values, prefix=""):
             result.update(scalars(value, name))
         elif (
             isinstance(value, Real)
-            and math.isfinite(value)
+            and (
+                math.isfinite(value)
+                or key == "mean_success_steps"
+                and math.isnan(value)
+            )
             or isinstance(value, str)
             and key == "loss_definition"
         ):
@@ -257,6 +261,9 @@ def evaluation_log(tracker, report, output, step=None):
     for key, value in report.items():
         if key.endswith(("/probe", "/rollout")):
             values[key] = dict(value)
+            reference = values[key].pop("ocbench", None)
+            if reference is not None:
+                values["evaluation"] = reference
             performance = values[key].pop("performance", {})
             values[key].update(
                 {
@@ -277,6 +284,11 @@ def evaluation_log(tracker, report, output, step=None):
                     )
     for task, metrics in report.get("tasks", {}).items():
         aggregate = dict(metrics["aggregated"])
+        if "ocbench" in metrics:
+            name = (
+                "evaluation" if len(report["tasks"]) == 1 else f"evaluation/task_{task}"
+            )
+            values[name] = metrics["ocbench"]
         aggregate.update(
             {
                 k: metrics.get("performance", {})[k]

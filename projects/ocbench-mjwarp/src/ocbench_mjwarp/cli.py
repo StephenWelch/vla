@@ -69,6 +69,14 @@ def main():
         from .benchmark_export import BenchmarkConfig, run
 
         run(parse_args(BenchmarkConfig))
+    elif command == "benchmark-eval":
+        from .benchmark_eval import BenchmarkConfig, benchmark
+
+        benchmark(parse_args(BenchmarkConfig))
+    elif command == "verify-eval":
+        from .verify_eval import VerifyConfig, verify
+
+        verify(parse_args(VerifyConfig))
     elif command == "prepare-dataset":
         from .prepare import PrepareConfig, prepare_dataset
 
@@ -98,7 +106,7 @@ def main():
         replay_main()
     else:
         raise ValueError(
-            "Commands: list-tasks, generate, import-hf, render, export, benchmark-export, prepare-dataset, evaluate-recorded, view, replay-check"
+            "Commands: list-tasks, generate, import-hf, render, export, benchmark-export, benchmark-eval, verify-eval, prepare-dataset, evaluate-recorded, view, replay-check"
         )
 
 

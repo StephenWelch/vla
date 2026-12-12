@@ -3,10 +3,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from ocbench.mjwarp.joint_actions import set_absolute_gripper
 from ocbench_mjwarp.actions import (
     absolute_targets,
     prepare_training_views,
-    set_absolute_gripper,
 )
 
 

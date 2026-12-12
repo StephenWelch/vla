@@ -1,5 +1,6 @@
 """LeRobot registration for native OCBench actions and batched cameras."""
 
+import time
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -9,6 +10,7 @@ import warp as wp
 from gymnasium.vector.utils import batch_space
 from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.envs.configs import EnvConfig
+from ocbench.mjwarp.rendering import image_shape
 
 from .config import (
     ABSOLUTE_ACTION,
@@ -19,7 +21,6 @@ from .config import (
     validate_action,
 )
 from .environment import Simulation
-from .rendering import image_shape
 
 
 @EnvConfig.register_subclass("ocbench")
@@ -30,6 +31,7 @@ class OCBenchEnvConfig(EnvConfig):
     fps: int = 50
     image_size: tuple[int, int] | None = None
     max_steps: int = 2500
+    native_metrics: bool = False
     device: str = "cuda:0"
     rendering: dict | None = None
     encoding: dict | None = None
@@ -98,11 +100,12 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
         if self.config.encoding is None:
             self.images = self.sim.render()
         else:
-            from .rendering import BatchRenderer
+            from ocbench.mjwarp.rendering import BatchRenderer
+
             from .video_codec import LiveVideoCodec
 
             if self.sim.renderer is None:
-                self.sim.renderer = BatchRenderer(self.sim)
+                self.sim.renderer = BatchRenderer(self.sim.env, stream=self.sim.stream)
             if self.codec is None:
                 self.codec = LiveVideoCodec(
                     self.num_envs,
@@ -152,11 +155,14 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
         self.valid = np.ones(self.num_envs, bool)
         self.finite = np.ones(self.num_envs, bool)
         self.steps = np.zeros(self.num_envs, int)
+        self.native_returns = np.zeros(self.num_envs, np.float32)
+        self.started = time.perf_counter()
         self.peak = np.zeros((self.num_envs, 2))
         self.history = deque([self.sim.data.qpos.numpy().copy()], maxlen=51)
         if getattr(self, "defer_observations", False):
             return None, {}
         observation = self.observation()
+        self.started = time.perf_counter()
         if self.config.rendering and self.sim.renderer.profile != self.config.rendering:
             raise ValueError("Evaluation camera/model profile differs from dataset")
         return observation, {}
@@ -171,17 +177,16 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
             self.done.astype(np.int32), dtype=wp.int32, device=self.sim.warp_device
         )
         gpu_action = wp.array(action, dtype=float, device=self.sim.warp_device)
-        if self.config.action_profile in (ABSOLUTE_GRIPPER_ACTION, ABSOLUTE_ACTION):
-            from .actions import step_absolute
-
-            step_absolute(
-                self.sim.env,
-                gpu_action,
-                mask,
-                absolute_arm=self.config.action_profile == ABSOLUTE_ACTION,
-            )
-        else:
-            self.sim.env.step_joint_actions_gpu(gpu_action, mask)
+        self.sim.env.step_joint_actions_gpu(
+            gpu_action,
+            mask,
+            arm_mode="absolute"
+            if self.config.action_profile == ABSOLUTE_ACTION
+            else "delta",
+            gripper_mode="absolute"
+            if self.config.action_profile in (ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION)
+            else "delta",
+        )
         self.steps += active
         self.history.append(self.sim.data.qpos.numpy().copy())
         self.peak[active] = np.maximum(
@@ -197,6 +202,8 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
         )
         self.native |= active & self.sim.env._gpu_success.numpy().astype(bool)
         terminated = active & (self.native | ~healthy | ~self.finite)
+        if self.config.native_metrics:
+            terminated = active & self.reference_step(action, active)
         truncated = active & (self.steps >= self.config.max_steps) & ~terminated
         for i in np.flatnonzero(terminated | truncated):
             from .collect import stable_stack
@@ -215,6 +222,7 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
                     "stable_stack": stable["valid"],
                     "stable_stack_failures": stable["failures"],
                 }
+                | (self.reference_record(i) if self.config.native_metrics else {})
             )
         if frozen is not None:
             current = self.sim.snapshot()
@@ -224,11 +232,40 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
         self.done |= terminated | truncated
         return (
             self.observation(),
-            (self.native & self.valid).astype(float),
+            self.reference_reward
+            if self.config.native_metrics
+            else (self.native & self.valid).astype(float),
             terminated,
             truncated,
-            {"is_success": self.native & self.valid},
+            {
+                "is_success": self.native
+                if self.config.native_metrics
+                else self.native & self.valid
+            },
         )
+
+    def reference_step(self, action, active, arrays=None):
+        from .eval_protocol import reference_step
+
+        reward, terminated, info = reference_step(self.sim, action, arrays)
+        self.reference_reward, self.reference_info = reward, info
+        self.native_returns[active] += reward[active]
+        self.native[active] = info["success"][active]
+        return terminated
+
+    def reference_record(self, world):
+        return {
+            "audited_success": bool(self.native[world] and self.valid[world]),
+            "success": bool(self.reference_info["success"][world]),
+            "task_success": bool(self.reference_info["success"][world]),
+            "failure": bool(self.reference_info["failure"][world]),
+            "healthy": bool(self.reference_info["healthy"][world]),
+            "episode.final_reward": float(self.reference_reward[world]),
+            "episode.return": float(self.native_returns[world]),
+            "episode.length": int(self.steps[world]),
+            "episode.duration": time.perf_counter() - self.started,
+            "seed_kind": "reset_seed",
+        }
 
     def close(self):
         if self.codec is not None:

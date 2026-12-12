@@ -97,6 +97,7 @@ def run(config):
                         "projects/ocbench-mjwarp/tests/test_hub.py",
                         "projects/ocbench-mjwarp/tests/test_video_codec.py",
                         "projects/ocbench-mjwarp/tests/test_eval_pipeline.py",
+                        "projects/ocbench-mjwarp/tests/test_eval_protocol.py",
                     ],
                     cwd=repo,
                     stdout=log,

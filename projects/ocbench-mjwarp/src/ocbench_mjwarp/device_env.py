@@ -18,8 +18,10 @@ class DeviceEnvironment(OCBenchVectorEnv):
         sim = self.sim
         self.views = {k: wp.to_torch(getattr(sim.data, k)) for k in FIELDS}
         with torch.cuda.stream(sim.torch_stream):
+            # Match the reference's float64 peak accumulator and audit limits.
+            # Float32 rounding would accept depths just above 0.001 and 0.003.
             self.gpu_peak = torch.zeros(
-                (self.num_envs, 2), device=sim.warp_device.alias
+                (self.num_envs, 2), dtype=torch.float64, device=sim.warp_device.alias
             )
             self.gpu_finite = torch.ones(
                 self.num_envs, dtype=torch.bool, device=self.gpu_peak.device
@@ -37,7 +39,8 @@ class DeviceEnvironment(OCBenchVectorEnv):
     def state(self):
         sim, env = self.sim, self.sim.env
         # One compact read replaces transfers of full qpos/qvel/site arrays.
-        # Keep NumPy atan2 for bit-exact agreement with the reference state.
+        # Keep state arithmetic in NumPy for bit-exact agreement with the
+        # reference. CUDA division by 0.8 can differ by one float32 ULP.
         with torch.cuda.stream(sim.torch_stream):
             q, v = self.views["qpos"], self.views["qvel"]
             pos = wp.to_torch(sim.data.site_xpos)[:, env._pinch_site_id]
@@ -52,8 +55,8 @@ class DeviceEnvironment(OCBenchVectorEnv):
                     pos,
                     mat[:, 1, 0, None],
                     mat[:, 0, 0, None],
-                    q[:, grip : grip + 1] / 0.8,
-                    v[:, grip : grip + 1] / 0.8,
+                    q[:, grip : grip + 1],
+                    v[:, grip : grip + 1],
                 ),
                 dim=1,
             )
@@ -63,10 +66,14 @@ class DeviceEnvironment(OCBenchVectorEnv):
             (
                 values[:, :15],
                 np.arctan2(values[:, 15:16], values[:, 16:17]),
-                values[:, 17:],
+                values[:, 17:] / 0.8,
             ),
             axis=1,
         ).astype(np.float32)
+
+    def reference_step(self, action, active):
+        arrays = self.sim.env.get_arrays(packed=True, stream=self.sim.stream)
+        return super().reference_step(action, active, arrays)
 
     def advance(self, action):
         sim = self.sim
@@ -82,17 +89,17 @@ class DeviceEnvironment(OCBenchVectorEnv):
                 for key, value in self.views.items():
                     self.frozen[key].copy_(value)
             gpu_action = wp.from_torch(action.float().contiguous(), dtype=wp.float32)
-            if self.config.action_profile in (ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION):
-                from .actions import step_absolute
-
-                step_absolute(
-                    sim.env,
-                    gpu_action,
-                    mask,
-                    absolute_arm=self.config.action_profile == ABSOLUTE_ACTION,
-                )
-            else:
-                sim.env.step_joint_actions_gpu(gpu_action, mask)
+            sim.env.step_joint_actions_gpu(
+                gpu_action,
+                mask,
+                arm_mode="absolute"
+                if self.config.action_profile == ABSOLUTE_ACTION
+                else "delta",
+                gripper_mode="absolute"
+                if self.config.action_profile
+                in (ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION)
+                else "delta",
+            )
             self.tick += 1
             self.history_gpu[self.tick % 51].copy_(self.views["qpos"])
             self.gpu_peak = torch.where(
@@ -123,6 +130,11 @@ class DeviceEnvironment(OCBenchVectorEnv):
         native, valid, finite, healthy = status.cpu().numpy().T
         self.steps += active
         terminated = active & (native | ~healthy | ~finite)
+        if self.config.native_metrics:
+            self.native, self.valid = native, valid
+            terminated = active & self.reference_step(
+                action.detach().cpu().numpy(), active
+            )
         truncated = active & (self.steps >= self.config.max_steps) & ~terminated
         finished = terminated | truncated
         if finished.any():
@@ -147,6 +159,7 @@ class DeviceEnvironment(OCBenchVectorEnv):
                         "stable_stack": stable["valid"],
                         "stable_stack_failures": stable["failures"],
                     }
+                    | (self.reference_record(i) if self.config.native_metrics else {})
                 )
         if had_done:
             with torch.cuda.stream(sim.torch_stream), wp.ScopedStream(sim.stream):
@@ -162,4 +175,9 @@ class DeviceEnvironment(OCBenchVectorEnv):
                 mjw.forward(sim.model, sim.data)
         self.done |= finished
         self.native, self.valid, self.finite = native, valid, finite
-        return (native & valid).astype(float), terminated, truncated
+        reward = (
+            self.reference_reward
+            if self.config.native_metrics
+            else (native & valid).astype(float)
+        )
+        return reward, terminated, truncated
