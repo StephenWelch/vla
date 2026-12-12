@@ -55,7 +55,7 @@ also saved in `test/eval_info.json`, with console output in `test.log`.
 ## WSL run (2026-10-05)
 
 Launched [libero-drawer-act-20261005](https://wandb.ai/rlgoats/vla-libero/runs/o3ixueoj)
-using `configs/libero-drawer-act-wsl.yaml`, with 34 training demonstrations
+using the recipe now at `configs/libero/libero-drawer-act-wsl.yaml`, with 34 training demonstrations
 (4,783 frames) and 9 validation demonstrations. The pinned dataset commit is
 `a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4`.
 
@@ -89,7 +89,8 @@ reset states (100%)**, evaluated on 2026-10-05. Metrics, all nine videos, the
 episode table and a provenance report were appended to the same W&B run under
 `val/rollout/` and `val/episode_<id>`.
 
-This evaluation uses `vla-libero-eval-validation`. It matches the
+This evaluation ran `scripts/evaluate-libero-validation.py`, which
+`vla-libero-eval-validation` now replaces. It matches the
 complete actions and initial observations of all 43 selected LeRobot episodes
 to `clip-rt/modified_libero_hdf5`, pinned at
 `6a6659f8ac7d580fd594173a0e3abf880c843130`. The source file is

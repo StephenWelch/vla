@@ -25,7 +25,13 @@ Export defaults to async NVENC with four episodes per batch, four timestamps per
 
 The setup script installs OCBench as a regular package from an immutable commit of the [StephenWelch fork](https://github.com/StephenWelch/ocbench/tree/vla-integration-v1.0.2), including its simulator assets; no separate OCBench checkout is needed. It also installs the `gpu-video` extra required by the default exporter. Benchmarks and tuning options are recorded in the [workflow guide](../../docs/reports/ocbench-workflow.md#temporal-rendering-and-packet-buffering).
 
-The `ocbench_mjwarp` package groups modules by stage: `sim` (environments and contact diagnostics), `collect` (generation, Hub import and dataset preparation), `export` (camera replay, video encoding and LeRobot export), `evaluation` (rollouts and diagnostics) and `training` (the LeRobot worker and comparisons). Shared contracts, the CLI and the pipeline stay at the package root.
+The `ocbench_mjwarp` package groups modules by stage. Shared contracts, the CLI and the pipeline stay at the package root.
+
+- `sim`: environments and contact diagnostics
+- `collect`: generation, Hub import and dataset preparation
+- `export`: camera replay, video encoding and LeRobot export
+- `evaluation`: policy rollouts and diagnostics
+- `training`: the LeRobot worker, OCBench hooks and comparisons
 
 Simulator stepping callbacks, absolute actuator targets, packed readback, native outcomes and GPU rendering/replay live in the fork. Contact audits, codec workers, scheduling and LeRobot workflows remain here. New collection/evaluation metadata records the installed fork revision separately from the upstream task revision. See [fork development](../../docs/reports/ocbench-workflow.md#ocbench-fork-development) for editable installs and pin updates.
 

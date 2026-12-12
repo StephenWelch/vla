@@ -81,7 +81,7 @@ def run(config):
         os.environ.setdefault("MUJOCO_GL", "egl")
         os.environ.setdefault("OMP_NUM_THREADS", "1")
         os.environ.setdefault("MKL_NUM_THREADS", "1")
-        repo = Path(__file__).resolve().parents[4]
+        repo = Path(__file__).resolve().parents[5]
         if config.verify_gpu:
             with (config.output / "gpu-tests.log").open("w") as log:
                 subprocess.run(
