@@ -62,16 +62,13 @@ class OCBenchEnvConfig(EnvConfig):
         return {}
 
 
-def make_envs(config, n_envs):
-    """Build the natively batched GPU env in LeRobot's {suite: {task_id: env}} form.
-
-    LeRobot 0.7 make_env builds envs from per-env simulator integrations. This
-    env steps every world at once, so it is built here instead.
-    """
-    return {config.task: {2: OCBenchVectorEnv(config, n_envs)}}
-
-
 class OCBenchVectorEnv(gym.vector.VectorEnv):
+    """Step every world at once on the GPU.
+
+    LeRobot 0.7 make_env builds per-env simulator integrations, so callers build
+    this env directly.
+    """
+
     def __init__(self, config, n_envs):
         self.config, self.num_envs = config, n_envs
         self.sim = None

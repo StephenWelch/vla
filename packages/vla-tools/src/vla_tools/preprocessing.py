@@ -54,7 +54,7 @@ def configure_chunk_normalization(policy, pre, post):
     low = torch.as_tensor(normalizer.stats.get("action", {}).get("q01", []))
     if low.ndim != 2:
         return
-    if policy.config.type != "act" or policy.config.temporal_ensemble_coeff is not None:
+    if policy.config.temporal_ensemble_coeff is not None:
         raise ValueError("Per-timestep normalization requires open-loop ACT")
     if normalizer.norm_map[FeatureType.ACTION] != NormalizationMode.QUANTILES:
         raise ValueError("Per-timestep normalization requires action quantiles")

@@ -108,9 +108,9 @@ def test_batched_reference_evaluation_uses_all_200_fresh_resets(
         def close(self):
             pass
 
-    def make_envs(config, n_envs):
+    def make_env(config, n_envs):
         assert n_envs == min(batch_size, 4) and config.native_metrics
-        return {config.task: {2: Env(config, n_envs)}}
+        return Env(config, n_envs)
 
     def evaluate(env, *args, n_episodes, start_seed, **kwargs):
         result = []
@@ -132,7 +132,7 @@ def test_batched_reference_evaluation_uses_all_200_fresh_resets(
                 )
         return {"per_episode": result[:n_episodes], "aggregated": {"pc_success": 0}}
 
-    monkeypatch.setattr(lerobot_env, "make_envs", make_envs)
+    monkeypatch.setattr(lerobot_env, "OCBenchVectorEnv", make_env)
     monkeypatch.setattr(
         envs, "make_env_pre_post_processors", lambda *args: (lambda x: x, lambda x: x)
     )

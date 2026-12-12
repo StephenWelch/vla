@@ -126,7 +126,7 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
 
         env = DeviceEnvironment(task_config, batch_size)
     else:
-        env = lerobot_env.make_envs(task_config, n_envs=batch_size)[config.env][task_id]
+        env = lerobot_env.OCBenchVectorEnv(task_config, batch_size)
     if config.protocol == "ocbench":
         env.reuse_simulation = True
     recorder = None

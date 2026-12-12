@@ -1,11 +1,11 @@
 """LeRobot's streaming encoder with lossless queue backpressure."""
 
-import importlib.metadata
 import queue
 import time
 
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from lerobot.datasets.video_utils import StreamingVideoEncoder
+
+from vla_tools.native import require_lerobot
 
 
 class BlockingVideoEncoder(StreamingVideoEncoder):
@@ -23,28 +23,6 @@ class BlockingVideoEncoder(StreamingVideoEncoder):
             except queue.Full:
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"Encoder stalled for {video_key}")
-
-
-class StreamingDataset(LeRobotDataset):
-    @staticmethod
-    def _build_streaming_encoder(
-        fps,
-        rgb_encoder,
-        depth_encoder,
-        encoder_queue_maxsize,
-        encoder_threads,
-        drop_on_full=True,
-    ):
-        # The blocking encoder never drops frames, whatever drop_on_full requests.
-        if importlib.metadata.version("lerobot") != "0.7.1":
-            raise RuntimeError("Blocking encoder adapter requires LeRobot 0.7.1")
-        return BlockingVideoEncoder(
-            fps=fps,
-            rgb_encoder=rgb_encoder,
-            depth_encoder=depth_encoder,
-            queue_maxsize=encoder_queue_maxsize,
-            encoder_threads=encoder_threads,
-        )
 
 
 class EpisodeVideoEncoder(BlockingVideoEncoder):
@@ -86,8 +64,7 @@ def save_encoded_episode(dataset, buffer, encoder):
     LeRobot consumes the encoded paths/statistics through finish_episode(), then
     moves or remuxes the packets into its dataset layout. No image decoding.
     """
-    if importlib.metadata.version("lerobot") != "0.7.1":
-        raise RuntimeError("Concurrent episode handoff requires LeRobot 0.7.1")
+    require_lerobot("Concurrent episode handoff")
     if dataset.writer._streaming_encoder is not None:
         raise RuntimeError("Dataset already owns an encoder")
     dataset.writer._streaming_encoder = encoder

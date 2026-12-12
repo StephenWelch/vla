@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from vla_tools.config import parse_args
+from vla_tools.native import MIXED_PRECISION
 from vla_tools.policy import checkpoint_step, runtime_environment
 from vla_tools.tracking import WandbConfig
 
@@ -203,10 +204,7 @@ def training_plan(config, validate_profiles=None, worker="vla_tools.hooks"):
     if config.policy_type == "act":
         native["policy.use_amp"] = config.use_amp
         if config.use_amp:
-            native["accelerator.mixed_precision"] = {
-                "bfloat16": "bf16",
-                "float16": "fp16",
-            }[config.amp_dtype]
+            native["accelerator.mixed_precision"] = MIXED_PRECISION[config.amp_dtype]
     if getattr(config, "percentile_normalization", False):
         native["policy.normalization_mapping"] = {
             "VISUAL": "MEAN_STD",

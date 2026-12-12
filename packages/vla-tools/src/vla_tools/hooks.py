@@ -168,8 +168,6 @@ def install_hooks(
     evaluate_rollout=None,
 ):
     """Bind dataset/checkpoint hooks and observe upstream optimizer metrics."""
-    import importlib.metadata
-
     import numpy as np
     import torch
     from lerobot.datasets.compute_stats import aggregate_stats
@@ -178,8 +176,9 @@ def install_hooks(
     from lerobot.utils.utils import unflatten_dict
     from pyarrow import parquet
 
-    if importlib.metadata.version("lerobot") != "0.7.1":
-        raise RuntimeError("Research training hooks require LeRobot 0.7.1")
+    from vla_tools.native import MIXED_PRECISION, require_lerobot
+
+    require_lerobot("Research training hooks")
     output = Path(settings["output"])
     split = settings["split"]
     datasets = {}
@@ -189,17 +188,18 @@ def install_hooks(
         trainer.save_checkpoint,
     )
     original_update = trainer.update_policy
+    expected = MIXED_PRECISION[settings.get("amp_dtype", "bfloat16")]
+    precision_checked = False
 
     def update(*args, **kwargs):
-        expected = {"bfloat16": "bf16", "float16": "fp16"}[
-            settings.get("amp_dtype", "bfloat16")
-        ]
-        if settings.get("use_amp"):
+        nonlocal precision_checked
+        if settings.get("use_amp") and not precision_checked:
             accelerator = kwargs.get("accelerator") or args[5]
             if accelerator.mixed_precision != expected:
                 raise RuntimeError(
                     f"Expected {expected} AMP, got {accelerator.mixed_precision}"
                 )
+            precision_checked = True
         metrics, details = original_update(*args, **kwargs)
         if settings.get("use_amp"):
             if not math.isfinite(metrics.loss.val) or not math.isfinite(
