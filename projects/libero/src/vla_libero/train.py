@@ -7,13 +7,13 @@ import importlib.util
 import json
 import math
 import os
-import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from vla_tools.config import parse_args
+from vla_tools.native import LEROBOT_VERSION, require_lerobot
 from vla_tools.policy import latest_checkpoint, runtime_environment
 from vla_tools.tracking import WandbConfig, install_native_logging, write_json
 
@@ -94,9 +94,9 @@ def episode_rows(meta, root):
 
 
 def native_config(config, episodes, revision, root):
-    from lerobot.configs.default import DatasetConfig, EvalConfig, WandBConfig
+    from lerobot.configs.default import DatasetConfig, EvalConfig, TrackioConfig
     from lerobot.configs.train import TrainPipelineConfig
-    from lerobot.envs.configs import LiberoEnv
+    from lerobot.envs.configs import LiberoEnvConfig
     from lerobot.policies.act.configuration_act import ACTConfig
 
     return TrainPipelineConfig(
@@ -116,7 +116,7 @@ def native_config(config, episodes, revision, root):
             chunk_size=config.chunk_size,
             n_action_steps=config.chunk_size,
         ),
-        env=LiberoEnv(
+        env=LiberoEnvConfig(
             task=config.suite,
             task_ids=[config.task_id],
             observation_height=256,
@@ -138,11 +138,8 @@ def native_config(config, episodes, revision, root):
         eval=EvalConfig(
             n_episodes=config.eval_episodes, batch_size=1, use_async_envs=False
         ),
-        wandb=WandBConfig(
-            enable=config.wandb.enable and config.wandb.mode != "disabled",
-            disable_artifact=True,
-            project=config.wandb.project,
-        ),
+        # W&B logging replaces the native Trackio logger; see install_native_logging.
+        trackio=TrackioConfig(enable=False),
     )
 
 
@@ -176,12 +173,12 @@ def configure_libero(config):
     spec = importlib.util.find_spec("libero")
     if spec is None or spec.origin is None:
         raise RuntimeError(
-            "Install lerobot[libero]==0.6.1 in the Linux training environment"
+            f"Install lerobot[libero]=={LEROBOT_VERSION} in the Linux training environment"
         )
     if not config.assets.is_dir():
         raise FileNotFoundError(f"Missing LIBERO assets: {config.assets}")
     package = Path(spec.origin).parent / "libero"
-    # hf-libero 0.1.4 resolves meshes from package/assets, ignoring YAML's asset path.
+    # hf-libero resolves meshes from package/assets, ignoring YAML's asset path.
     package_assets = package / "assets"
     if not package_assets.exists():
         package_assets.symlink_to(config.assets.resolve(), target_is_directory=True)
@@ -211,10 +208,9 @@ def configure_libero(config):
 def install_data_and_checkpoint_hooks(trainer, split):
     """Use training-only state/action statistics and retain one resumable checkpoint."""
     import numpy as np
-    import torch
     from lerobot.datasets.compute_stats import get_feature_stats
     from lerobot.datasets.factory import make_dataset
-    from lerobot.utils.constants import IMAGENET_STATS
+    from vla_tools.hooks import retain_checkpoints
 
     original_save = trainer.save_checkpoint
 
@@ -230,29 +226,19 @@ def install_data_and_checkpoint_hooks(trainer, split):
                 selected_cfg.dataset.image_transforms.enable = False
             datasets.append(make_dataset(selected_cfg))
         train, val = datasets
+        # use_imagenet_stats already set the camera statistics in make_dataset.
         stats = dict(train.meta.stats)
         for key in ("observation.state", "action"):
             values = np.asarray(train.hf_dataset[key], dtype=np.float32)
             stats[key] = get_feature_stats(values, axis=0, keepdims=False)
-        for key in train.meta.camera_keys:
-            stats[key] = {
-                name: torch.tensor(value, dtype=torch.float32)
-                for name, value in IMAGENET_STATS.items()
-            }
         train.meta.stats = val.meta.stats = stats
         return train, val
 
     def save(**kwargs):
         original_save(**kwargs)
         latest = Path(kwargs["checkpoint_dir"])
-        for path in latest.parent.iterdir():
-            if (
-                path.is_dir()
-                and not path.is_symlink()
-                and path.name.isdecimal()
-                and path != latest
-            ):
-                shutil.rmtree(path)
+        # Without rollout scores there is no best checkpoint; keep only the latest.
+        retain_checkpoints(latest.parent.parent, latest, {})
 
     trainer.make_train_eval_datasets = datasets
     trainer.save_checkpoint = save
@@ -285,8 +271,7 @@ def main(argv=None):
         raise RuntimeError(
             "LIBERO simulator training/evaluation requires Linux (WSL or Docker)"
         )
-    if importlib.metadata.version("lerobot") != "0.6.1":
-        raise RuntimeError("This workflow requires LeRobot 0.6.1")
+    require_lerobot("The LIBERO workflow")
     os.environ.update(runtime_environment(config.cache / "hf"))
     os.environ.setdefault("MUJOCO_GL", "egl")
     task_name = configure_libero(config)

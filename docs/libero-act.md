@@ -10,12 +10,11 @@ Run from the repository root in WSL using the isolated LIBERO environment:
 ```bash
 export LIBERO_DATA_ROOT=/mnt/e/vla-libero
 bash projects/libero/scripts/setup-wsl.sh
-source "$LIBERO_DATA_ROOT/venv/bin/activate"
+source ~/envs/libero/bin/activate
 MUJOCO_GL=egl vla-libero-train --config configs/libero/libero-drawer-act.yaml
 ```
 
-LIBERO's EGL probe needs a compiler and development libraries. On Ubuntu,
-install `build-essential cmake libegl1-mesa-dev libgl1-mesa-dev libx11-dev` first.
+`hf-libero` 0.1.6 no longer builds an EGL probe, so the environment needs no compiler.
 Download simulator assets with `scripts/download-libero.py` if needed.
 New data, LIBERO configuration, checkpoints and logs stay under `outputs/`.
 CLI flags override YAML, for example `--steps 40000 --output outputs/libero-drawer-act-long`.
@@ -32,7 +31,9 @@ statistics. The wrapper recovers language through frame `task_index` and
 `meta/tasks.parquet`, then passes explicit train/validation IDs to native
 LeRobot loaders and computes state/action statistics from training frames.
 ACT training, held-out loss evaluation, simulator rollouts and policy
-processors all use LeRobot 0.6.1 implementations.
+processors all use LeRobot implementations, now 0.7.1. The results below used
+LeRobot 0.6.1 and MuJoCo 3.8.1. They were not measured again with LeRobot 0.7.1,
+`hf-libero` 0.1.6 and MuJoCo 3.3.7.
 
 Training logs loss every 100 updates, validation loss every 1,000, and ten
 simulator rollouts every 2,000. After training, the latest checkpoint is tested

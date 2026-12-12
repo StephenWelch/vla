@@ -130,11 +130,10 @@ def test_report_and_video_upload_allowlist(sdk, tmp_path):
 def test_native_adapter_uses_one_run_and_disables_model_upload(sdk, tmp_path):
     module, run = sdk
 
-    class NativeLogger:
-        def log_policy(self, path):
-            assert self.cfg.disable_artifact
+    def trackio_logger(cfg):
+        raise AssertionError("W&B logging must replace the native Trackio logger")
 
-    trainer = SimpleNamespace(WandBLogger=NativeLogger)
+    trainer = SimpleNamespace(make_trackio_logger=trackio_logger)
     record = {
         "config": {},
         "dataset": {},
@@ -145,13 +144,16 @@ def test_native_adapter_uses_one_run_and_disables_model_upload(sdk, tmp_path):
     getter = install_native_logging(
         trainer, {"wandb": {"enable": True, "mode": "offline"}}, record
     )
-    cfg = SimpleNamespace(output_dir=tmp_path, wandb=SimpleNamespace(), resume=False)
-    logger = trainer.WandBLogger(cfg)
-    logger.log_dict({"loss": 2, "lr": 0.001}, 25)
+    cfg = SimpleNamespace(output_dir=tmp_path, resume=False)
+    logger = trainer.make_trackio_logger(cfg)
+    logger.log_dict({"loss": 2, "lr": 0.001, "gpu_mem_gb": 1.5}, 25)
     getter().log({"val/probe": {"loss": 1}}, update=25)
     logger.log_policy(tmp_path)
-    assert module.init.call_count == 1 and cfg.wandb.run_id == "testid"
+    logger.finish()
+    assert module.init.call_count == 1 and getter().state["run_id"] == "testid"
+    assert not module.Artifact.called and not run.finish.called
     assert run.log.call_args_list[0].args[0]["train/loss"] == 2
+    assert "train/gpu_mem_gb" not in run.log.call_args_list[0].args[0]
 
 
 def test_real_offline_sdk_journal_and_resume(tmp_path, monkeypatch):
@@ -200,3 +202,48 @@ def test_corrupt_checkpoint_is_preserved_and_skipped(tmp_path):
     chosen = latest_checkpoint(tmp_path)
     assert checkpoint_step(chosen) == 1
     assert broken.read_bytes() == b"\0" * 65
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_ocbench_reference_metric_names(sdk, tmp_path, periodic):
+    _, run = sdk
+    tracker = Tracker(tmp_path, WandbConfig(enable=True, mode="offline"), "eval")
+    reference = {
+        "success": 0.5,
+        "failure": 0.0,
+        "healthy": 1.0,
+        "episode.return": 0.5,
+        "episode.length": 1000.0,
+        "episode.final_reward": 0.5,
+        "episode.duration": 20.0,
+        "mean_steps": 1000.0,
+        "mean_success_steps": 500.0,
+        "throughput": 1.25,
+        "success_weighted_speed": 2.5,
+    }
+    metrics = {
+        "ocbench": reference,
+        "aggregated": {"pc_success": 50},
+        "per_episode": [],
+    }
+    report = (
+        {"evaluation/rollout": {"ocbench": reference, "episodes": []}}
+        if periodic
+        else {"tasks": {"2": metrics}}
+    )
+    evaluation_log(tracker, report, tmp_path, 5000)
+    payload = run.log.call_args.args[0]
+    for key, value in reference.items():
+        assert payload[f"evaluation/{key}"] == value
+
+
+def test_reference_undefined_success_length_is_logged_as_nan():
+    import math
+
+    from vla_tools.tracking import scalars
+
+    values = scalars(
+        {"evaluation": {"mean_success_steps": float("nan"), "invalid": float("nan")}}
+    )
+    assert math.isnan(values["evaluation/mean_success_steps"])
+    assert "evaluation/invalid" not in values

@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class WandbConfig:
     enable: bool = False
-    project: str = "vla-ogbench"
+    project: str = "vla-research"
     entity: str | None = None
     mode: Literal["online", "offline", "disabled"] = "online"
     group: str | None = None
@@ -60,7 +60,11 @@ def scalars(values, prefix=""):
             result.update(scalars(value, name))
         elif (
             isinstance(value, Real)
-            and math.isfinite(value)
+            and (
+                math.isfinite(value)
+                or key == "mean_success_steps"
+                and math.isnan(value)
+            )
             or isinstance(value, str)
             and key == "loss_definition"
         ):
@@ -210,13 +214,15 @@ class Tracker:
 
 
 def install_native_logging(trainer, settings, record):
-    """Use the native logger interface with one shared run and custom update axes."""
+    """Replace the native Trackio logger with one shared W&B run and custom axes."""
     config = WandbConfig(**settings.get("wandb", {}))
     if not config.enable or config.mode == "disabled":
         return lambda: None
     tracker = None
 
-    class Logger(trainer.WandBLogger):
+    class Logger:
+        """Implement the interface that lerobot_train uses on its Trackio logger."""
+
         def __init__(self, cfg):
             nonlocal tracker
             tracker = Tracker(
@@ -233,17 +239,22 @@ def install_native_logging(trainer, settings, record):
                 },
                 resume=cfg.resume,
             )
-            self.cfg = cfg.wandb
-            self.cfg.disable_artifact = True
-            self.cfg.run_id = tracker.state["run_id"]
 
         def log_dict(self, values, step=None, mode="train", custom_step_key=None):
+            # GPU usage is recorded by W&B's system monitor.
+            values = {k: v for k, v in values.items() if k != "gpu_mem_gb"}
             tracker.log({mode: values}, update=step)
 
         def log_video(self, path, step, mode="train"):
             tracker.log({}, update=step, videos={f"{mode}/video": path})
 
-    trainer.WandBLogger = Logger
+        def log_policy(self, checkpoint_dir):
+            """Keep checkpoints local; save hooks record their paths."""
+
+        def finish(self):
+            """run_worker finishes the run with its success or failure status."""
+
+    trainer.make_trackio_logger = Logger
     return lambda: tracker
 
 
@@ -255,6 +266,21 @@ def evaluation_log(tracker, report, output, step=None):
     for key, value in report.items():
         if key.endswith(("/probe", "/rollout")):
             values[key] = dict(value)
+            reference = values[key].pop("ocbench", None)
+            if reference is not None:
+                values["evaluation"] = reference
+            performance = values[key].pop("performance", {})
+            values[key].update(
+                {
+                    k: performance[k]
+                    for k in (
+                        "environment_steps_per_second",
+                        "peak_process_rss_bytes",
+                        "peak_torch_reserved_bytes",
+                    )
+                    if k in performance
+                }
+            )
             if isinstance(value, dict) and value.get("episodes"):
                 tables[f"{key}/episodes"] = value["episodes"]
                 for metric in ("peak_nonpad_penetration", "peak_penetration"):
@@ -263,6 +289,22 @@ def evaluation_log(tracker, report, output, step=None):
                     )
     for task, metrics in report.get("tasks", {}).items():
         aggregate = dict(metrics["aggregated"])
+        if "ocbench" in metrics:
+            name = (
+                "evaluation" if len(report["tasks"]) == 1 else f"evaluation/task_{task}"
+            )
+            values[name] = metrics["ocbench"]
+        aggregate.update(
+            {
+                k: metrics.get("performance", {})[k]
+                for k in (
+                    "environment_steps_per_second",
+                    "peak_process_rss_bytes",
+                    "peak_torch_reserved_bytes",
+                )
+                if k in metrics.get("performance", {})
+            }
+        )
         for metric in ("physics_valid", "truncated"):
             rows = metrics["per_episode"]
             if rows:

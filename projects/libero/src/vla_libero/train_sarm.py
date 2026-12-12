@@ -40,7 +40,7 @@ class Config:
 
 
 def native_config(config, episodes, revision, root):
-    from lerobot.configs.default import DatasetConfig, WandBConfig
+    from lerobot.configs.default import DatasetConfig, TrackioConfig
     from lerobot.configs.train import TrainPipelineConfig
     from lerobot.rewards.sarm.configuration_sarm import SARMConfig
 
@@ -74,11 +74,8 @@ def native_config(config, episodes, revision, root):
         max_eval_samples=256,
         save_freq=config.eval_freq,
         log_freq=50,
-        wandb=WandBConfig(
-            enable=config.wandb.enable and config.wandb.mode != "disabled",
-            project=config.wandb.project,
-            disable_artifact=True,
-        ),
+        # W&B logging replaces the native Trackio logger; see install_native_logging.
+        trackio=TrackioConfig(enable=False),
     )
 
 

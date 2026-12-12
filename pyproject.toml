@@ -3,7 +3,9 @@ name = "vla-research"
 version = "0.1.0"
 description = "Development tooling for the VLA research monorepo"
 requires-python = ">=3.12,<3.14"
-dependencies = []
+dependencies = [
+    "rerun-sdk>=0.24,<0.34",
+]
 
 [dependency-groups]
 dev = ["ruff>=0.12"]

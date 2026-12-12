@@ -140,9 +140,9 @@ def main(argv=None):
     write_json(output / "report.json", report)
 
     import torch
-    from lerobot.envs.configs import LiberoEnv
+    from lerobot.envs.configs import LiberoEnvConfig
     from lerobot.envs.factory import make_env, make_env_pre_post_processors
-    from lerobot.envs.utils import close_envs, preprocess_observation
+    from lerobot.envs.utils import close_envs, prepare_canonical_observation
     from lerobot.scripts.lerobot_eval import eval_policy
     from lerobot.utils.random_utils import set_seed
 
@@ -150,7 +150,7 @@ def main(argv=None):
     checkpoint = latest_checkpoint(run)
     report["checkpoint"] = str(checkpoint)
     policy, pre, post = load_policy(checkpoint, config.device)
-    env_config = LiberoEnv(
+    env_config = LiberoEnvConfig(
         task=record["config"]["suite"],
         task_ids=[record["config"]["task_id"]],
         observation_height=256,
@@ -163,7 +163,10 @@ def main(argv=None):
     )
     envs = make_env(env_config, n_envs=1, use_async_envs=False)
     env = envs[env_config.task][env_config.task_ids[0]]
-    base = env.envs[0].unwrapped
+    # LocalVectorEnv builds its synchronous LIBERO envs on first use. The
+    # simulator exposes no public way to select a recorded initial state.
+    env._build()
+    base = env._envs[0].unwrapped
     # Regeneration retains the original states[0], but obs[0] is after ten
     # zero-motion actions. Reproduce that preparation before policy actions.
     base.num_steps_wait = 10
@@ -173,7 +176,7 @@ def main(argv=None):
             base._init_states = states[index][None, :]
             base.init_state_id = 0
             raw, _ = env.reset(seed=config.seed + number)
-            processed = env_pre(preprocess_observation(raw))
+            processed = env_pre(prepare_canonical_observation(raw))
             restored = processed["observation.state"].cpu().numpy()[0]
             error = float(np.max(np.abs(restored - observations[index])))
             if error > 0.003:

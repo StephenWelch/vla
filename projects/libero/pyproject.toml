@@ -9,9 +9,10 @@ description = "Single-task LIBERO training and held-out demonstration evaluation
 requires-python = ">=3.12,<3.14"
 dependencies = [
   "vla-tools",
-  "lerobot[libero,training,evaluation,sarm]==0.6.1",
-  "mujoco==3.8.1",
-  "torch==2.11.0",
+  "lerobot[libero,training,evaluation,sarm]==0.7.1",
+  "hf-libero==0.1.6",
+  "mujoco==3.3.7",
+  "torch==2.14.1",
   "h5py>=3.12,<4",
 ]
 
