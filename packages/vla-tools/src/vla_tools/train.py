@@ -197,15 +197,16 @@ def training_plan(config, validate_profiles=None, worker="vla_tools.hooks"):
         "seed": config.seed,
         "eval_steps": 0,
         "env_eval_freq": 0,
-        "wandb.enable": config.wandb.enable and config.wandb.mode != "disabled",
-        "wandb.project": config.wandb.project,
-        "wandb.mode": config.wandb.mode,
-        "wandb.disable_artifact": True,
+        # W&B logging replaces the native Trackio logger; see install_native_logging.
+        "trackio.enable": False,
     }
     if config.policy_type == "act":
         native["policy.use_amp"] = config.use_amp
-    if config.wandb.entity:
-        native["wandb.entity"] = config.wandb.entity
+        if config.use_amp:
+            native["accelerator.mixed_precision"] = {
+                "bfloat16": "bf16",
+                "float16": "fp16",
+            }[config.amp_dtype]
     if getattr(config, "percentile_normalization", False):
         native["policy.normalization_mapping"] = {
             "VISUAL": "MEAN_STD",
@@ -303,6 +304,11 @@ def training_plan(config, validate_profiles=None, worker="vla_tools.hooks"):
         if not old_path.exists():
             old_path = config.output.with_name(config.output.name + ".experiment.json")
         old = json.loads(old_path.read_text())
+        recorded = old.get("versions", {}).get("lerobot")
+        if recorded != importlib.metadata.version("lerobot"):
+            raise ValueError(
+                f"Resume requires the LeRobot version of the checkpoint ({recorded})"
+            )
         old["config"] = normalize_record(old["config"])
         immutable = (
             "dataset",

@@ -88,9 +88,10 @@ def prepare_evaluation(config):
 def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None):
     """Run one task and merge ordered LeRobot metrics with contact diagnostics."""
     import torch
-    from lerobot.envs import make_env, make_env_pre_post_processors
+    from lerobot.envs import make_env_pre_post_processors
     from lerobot.scripts.lerobot_eval import eval_policy
 
+    from . import lerobot_env
     from .eval_profile import EvaluationProfile
     from .eval_protocol import protocol_record, reference_metrics, suite
     from .eval_video import RolloutRecorder, record_environment
@@ -125,7 +126,7 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
 
         env = DeviceEnvironment(task_config, batch_size)
     else:
-        env = make_env(task_config, n_envs=batch_size)[config.env][task_id]
+        env = lerobot_env.make_envs(task_config, n_envs=batch_size)[config.env][task_id]
     if config.protocol == "ocbench":
         env.reuse_simulation = True
     recorder = None

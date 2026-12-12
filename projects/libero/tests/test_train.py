@@ -41,6 +41,9 @@ class LiberoTrainingTests(unittest.TestCase):
         )
         self.assertEqual(config.steps, 4)
         self.assertFalse(config.wandb.enable)
+        self.assertFalse(
+            module.native_config(config, [0], "abc123", Path("data")).trackio.enable
+        )
         cfg = module.native_config(config, list(range(50, 100)), "abc123", Path("data"))
         self.assertEqual(cfg.dataset.episodes, list(range(50, 100)))
         self.assertEqual(cfg.dataset.revision, "abc123")

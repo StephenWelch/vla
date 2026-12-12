@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-export UV_PROJECT_ENVIRONMENT="${OCBENCH_ENVIRONMENT:-$HOME/.venvs/vla-ocbench}"
+export UV_PROJECT_ENVIRONMENT="${OCBENCH_ENVIRONMENT:-$HOME/envs/ocbench}"
 if ! command -v ffmpeg >/dev/null 2>&1; then
   printf 'Install FFmpeg shared libraries first: sudo apt-get install ffmpeg\n' >&2
   exit 1

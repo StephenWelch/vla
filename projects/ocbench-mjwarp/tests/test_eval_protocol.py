@@ -67,6 +67,7 @@ def test_batched_reference_evaluation_uses_all_200_fresh_resets(
 ):
     from lerobot import envs
     from lerobot.scripts import lerobot_eval
+    from ocbench_mjwarp import lerobot_env
     from ocbench_mjwarp.evaluate import EvalConfig, evaluate_task
     from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig
 
@@ -107,7 +108,7 @@ def test_batched_reference_evaluation_uses_all_200_fresh_resets(
         def close(self):
             pass
 
-    def make_env(config, n_envs):
+    def make_envs(config, n_envs):
         assert n_envs == min(batch_size, 4) and config.native_metrics
         return {config.task: {2: Env(config, n_envs)}}
 
@@ -131,7 +132,7 @@ def test_batched_reference_evaluation_uses_all_200_fresh_resets(
                 )
         return {"per_episode": result[:n_episodes], "aggregated": {"pc_success": 0}}
 
-    monkeypatch.setattr(envs, "make_env", make_env)
+    monkeypatch.setattr(lerobot_env, "make_envs", make_envs)
     monkeypatch.setattr(
         envs, "make_env_pre_post_processors", lambda *args: (lambda x: x, lambda x: x)
     )

@@ -22,7 +22,7 @@ def test_native_act_config_and_resume(tmp_path, monkeypatch):
         "output_dir": str(tmp_path / "run"),
         "steps": 100000,
         "batch_size": 8,
-        "wandb": {"enable": False},
+        "trackio": {"enable": False},
     }
     cfg = native_config({"native": values})
     cfg.validate()
@@ -40,9 +40,11 @@ def test_native_act_config_and_resume(tmp_path, monkeypatch):
         }
     )
     resumed.validate()
-    assert resumed.policy.chunk_size == 25
+    assert resumed.policy.chunk_size == 25 and not resumed.trackio.enable
     assert resumed.checkpoint_path == path.parent.parent
-    assert resumed.policy.pretrained_path == path.parent
+    # LeRobot 0.7 loads resumed weights from checkpoint_path; pretrained_path
+    # keeps naming the starting model, which ACT from scratch does not have.
+    assert resumed.policy.pretrained_path is None
 
 
 def test_saved_record_conversion():

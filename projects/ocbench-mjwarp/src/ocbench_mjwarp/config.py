@@ -6,7 +6,7 @@ from pathlib import Path
 from vla_tools.tracking import WandbConfig
 
 # Base task/controller revision; the installed fork SHA is recorded separately.
-COMMIT = "e2cd2f72110b66bd65afab1b855d81ebc73aeacc"
+COMMIT = "ab6a2c2602b9ac2196e786aea7b7fab2fe779d98"  # Upstream v1.0.2
 TASK = "block-double-task2-v0"
 ACTION = {
     "name": "ocbench-normalized-joint-delta-v1",

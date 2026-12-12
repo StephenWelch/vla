@@ -39,16 +39,12 @@ def test_resize_normalization_and_checkpoint_reload(tmp_path, monkeypatch):
     assert actual.min() < 0  # Resizing after normalization would clamp this away.
     from types import SimpleNamespace
 
-    import accelerate
     from vla_tools import preprocessing
-
-    monkeypatch.setattr(accelerate, "Accelerator", lambda **kw: SimpleNamespace(**kw))
 
     monkeypatch.setattr(preprocessing, "configure_precision", lambda settings: None)
     trainer = SimpleNamespace(
         make_pre_post_processors=lambda: (pre, post),
         save_checkpoint=lambda **kw: None,
-        train=lambda **kw: kw["accelerator"],
         update_policy=lambda **kw: None,
     )
     preprocessing.configure_training(
@@ -69,16 +65,27 @@ def test_resize_normalization_and_checkpoint_reload(tmp_path, monkeypatch):
 def test_amp_configures_accelerate_and_rejects_silent_fallback(monkeypatch):
     from types import SimpleNamespace
 
-    import accelerate
+    from lerobot.configs.train import TrainPipelineConfig
     from vla_tools import preprocessing
+    from vla_tools.train import native_config
 
-    monkeypatch.setattr(accelerate, "Accelerator", lambda **kw: SimpleNamespace(**kw))
+    native = native_config(
+        {
+            "native": {
+                "dataset": {"repo_id": "local/test"},
+                "policy": {"type": "act", "device": "cuda", "use_amp": True},
+                "accelerator": {"mixed_precision": "bf16"},
+                "trackio": {"enable": False},
+            }
+        }
+    )
+    assert isinstance(native, TrainPipelineConfig)
+    assert native.accelerator.mixed_precision == "bf16" and not native.trackio.enable
 
     monkeypatch.setattr(preprocessing, "configure_precision", lambda settings: None)
     trainer = SimpleNamespace(
         make_pre_post_processors=lambda: (None, None),
         save_checkpoint=lambda **kwargs: None,
-        train=lambda **kwargs: kwargs["accelerator"],
         update_policy=lambda **kwargs: (
             SimpleNamespace(
                 loss=SimpleNamespace(val=1.0), grad_norm=SimpleNamespace(val=2.0)
@@ -89,8 +96,6 @@ def test_amp_configures_accelerate_and_rejects_silent_fallback(monkeypatch):
     preprocessing.configure_training(
         trainer, {"use_amp": True, "amp_dtype": "bfloat16"}
     )
-    accelerator = trainer.train()
-    assert accelerator.mixed_precision == "bf16"
     from vla_tools.hooks import install_hooks
 
     trainer.make_train_eval_datasets = lambda cfg: None

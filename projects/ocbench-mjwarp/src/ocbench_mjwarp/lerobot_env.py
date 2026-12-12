@@ -61,8 +61,14 @@ class OCBenchEnvConfig(EnvConfig):
     def gym_kwargs(self):
         return {}
 
-    def create_envs(self, n_envs, use_async_envs=False):
-        return {self.task: {2: OCBenchVectorEnv(self, n_envs)}}
+
+def make_envs(config, n_envs):
+    """Build the natively batched GPU env in LeRobot's {suite: {task_id: env}} form.
+
+    LeRobot 0.7 make_env builds envs from per-env simulator integrations. This
+    env steps every world at once, so it is built here instead.
+    """
+    return {config.task: {2: OCBenchVectorEnv(config, n_envs)}}
 
 
 class OCBenchVectorEnv(gym.vector.VectorEnv):

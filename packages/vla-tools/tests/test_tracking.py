@@ -130,11 +130,10 @@ def test_report_and_video_upload_allowlist(sdk, tmp_path):
 def test_native_adapter_uses_one_run_and_disables_model_upload(sdk, tmp_path):
     module, run = sdk
 
-    class NativeLogger:
-        def log_policy(self, path):
-            assert self.cfg.disable_artifact
+    def trackio_logger(cfg):
+        raise AssertionError("W&B logging must replace the native Trackio logger")
 
-    trainer = SimpleNamespace(WandBLogger=NativeLogger)
+    trainer = SimpleNamespace(make_trackio_logger=trackio_logger)
     record = {
         "config": {},
         "dataset": {},
@@ -145,12 +144,14 @@ def test_native_adapter_uses_one_run_and_disables_model_upload(sdk, tmp_path):
     getter = install_native_logging(
         trainer, {"wandb": {"enable": True, "mode": "offline"}}, record
     )
-    cfg = SimpleNamespace(output_dir=tmp_path, wandb=SimpleNamespace(), resume=False)
-    logger = trainer.WandBLogger(cfg)
+    cfg = SimpleNamespace(output_dir=tmp_path, resume=False)
+    logger = trainer.make_trackio_logger(cfg)
     logger.log_dict({"loss": 2, "lr": 0.001, "gpu_mem_gb": 1.5}, 25)
     getter().log({"val/probe": {"loss": 1}}, update=25)
     logger.log_policy(tmp_path)
-    assert module.init.call_count == 1 and cfg.wandb.run_id == "testid"
+    logger.finish()
+    assert module.init.call_count == 1 and getter().state["run_id"] == "testid"
+    assert not module.Artifact.called and not run.finish.called
     assert run.log.call_args_list[0].args[0]["train/loss"] == 2
     assert "train/gpu_mem_gb" not in run.log.call_args_list[0].args[0]
 

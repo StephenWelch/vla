@@ -178,8 +178,8 @@ def install_hooks(
     from lerobot.utils.utils import unflatten_dict
     from pyarrow import parquet
 
-    if importlib.metadata.version("lerobot") != "0.6.1":
-        raise RuntimeError("Research training hooks require LeRobot 0.6.1")
+    if importlib.metadata.version("lerobot") != "0.7.1":
+        raise RuntimeError("Research training hooks require LeRobot 0.7.1")
     output = Path(settings["output"])
     split = settings["split"]
     datasets = {}

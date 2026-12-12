@@ -94,9 +94,9 @@ def episode_rows(meta, root):
 
 
 def native_config(config, episodes, revision, root):
-    from lerobot.configs.default import DatasetConfig, EvalConfig, WandBConfig
+    from lerobot.configs.default import DatasetConfig, EvalConfig, TrackioConfig
     from lerobot.configs.train import TrainPipelineConfig
-    from lerobot.envs.configs import LiberoEnv
+    from lerobot.envs.configs import LiberoEnvConfig
     from lerobot.policies.act.configuration_act import ACTConfig
 
     return TrainPipelineConfig(
@@ -116,7 +116,7 @@ def native_config(config, episodes, revision, root):
             chunk_size=config.chunk_size,
             n_action_steps=config.chunk_size,
         ),
-        env=LiberoEnv(
+        env=LiberoEnvConfig(
             task=config.suite,
             task_ids=[config.task_id],
             observation_height=256,
@@ -138,11 +138,8 @@ def native_config(config, episodes, revision, root):
         eval=EvalConfig(
             n_episodes=config.eval_episodes, batch_size=1, use_async_envs=False
         ),
-        wandb=WandBConfig(
-            enable=config.wandb.enable and config.wandb.mode != "disabled",
-            disable_artifact=True,
-            project=config.wandb.project,
-        ),
+        # W&B logging replaces the native Trackio logger; see install_native_logging.
+        trackio=TrackioConfig(enable=False),
     )
 
 
@@ -176,12 +173,12 @@ def configure_libero(config):
     spec = importlib.util.find_spec("libero")
     if spec is None or spec.origin is None:
         raise RuntimeError(
-            "Install lerobot[libero]==0.6.1 in the Linux training environment"
+            "Install lerobot[libero]==0.7.1 in the Linux training environment"
         )
     if not config.assets.is_dir():
         raise FileNotFoundError(f"Missing LIBERO assets: {config.assets}")
     package = Path(spec.origin).parent / "libero"
-    # hf-libero 0.1.4 resolves meshes from package/assets, ignoring YAML's asset path.
+    # hf-libero resolves meshes from package/assets, ignoring YAML's asset path.
     package_assets = package / "assets"
     if not package_assets.exists():
         package_assets.symlink_to(config.assets.resolve(), target_is_directory=True)
@@ -285,8 +282,8 @@ def main(argv=None):
         raise RuntimeError(
             "LIBERO simulator training/evaluation requires Linux (WSL or Docker)"
         )
-    if importlib.metadata.version("lerobot") != "0.6.1":
-        raise RuntimeError("This workflow requires LeRobot 0.6.1")
+    if importlib.metadata.version("lerobot") != "0.7.1":
+        raise RuntimeError("This workflow requires LeRobot 0.7.1")
     os.environ.update(runtime_environment(config.cache / "hf"))
     os.environ.setdefault("MUJOCO_GL", "egl")
     task_name = configure_libero(config)

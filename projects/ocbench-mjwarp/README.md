@@ -5,7 +5,7 @@ Native GPU demonstrations for `block-double-task2-v0` (stack anywhere), deferred
 ```bash
 sudo apt-get install ffmpeg
 bash projects/ocbench-mjwarp/scripts/setup-wsl.sh
-source ~/.venvs/vla-ocbench/bin/activate
+source ~/envs/ocbench/bin/activate
 export MUJOCO_GL=egl
 vla-ocbench-pipeline --config configs/ocbench/stack-act.yaml
 ```
@@ -23,7 +23,7 @@ Actions are normalized joint/gripper deltas at 50 Hz. OGBench absolute-target ch
 
 Export defaults to async NVENC with four episodes per batch, four timestamps per render, exact uint8 image statistics, 1 MiB packet buffers and GOP 2. Exports reuse render contexts, group episodes by length and overlap one batch commit with rendering. Videos go directly into LeRobot with bounded buffers and no decode/re-encode pass. Source IDs and splits are preserved; new LeRobot episode indices follow length order. Use `--encoder-backend cpu` for the software fallback. Standalone `render` is available for viewing. Generation and completed exports are reusable with the same configuration. Exports checkpoint after each batch and resume compatible partial datasets. A process watchdog restarts stalled GPU workers; older partial exports without checkpoints require a fresh output. Datasets, checkpoints and full videos remain outside Git. See the [planner comparison](../../docs/ocbench-planner-comparison.md).
 
-The setup script installs OCBench as a regular package from an immutable commit of the [StephenWelch fork](https://github.com/StephenWelch/ocbench/tree/vla-integration), including its simulator assets; no separate OCBench checkout is needed. It also installs the `gpu-video` extra required by the default exporter. Benchmarks and tuning options are recorded in the [workflow guide](../../docs/ocbench-workflow.md#temporal-rendering-and-packet-buffering).
+The setup script installs OCBench as a regular package from an immutable commit of the [StephenWelch fork](https://github.com/StephenWelch/ocbench/tree/vla-integration-v1.0.2), including its simulator assets; no separate OCBench checkout is needed. It also installs the `gpu-video` extra required by the default exporter. Benchmarks and tuning options are recorded in the [workflow guide](../../docs/ocbench-workflow.md#temporal-rendering-and-packet-buffering).
 
 Simulator stepping callbacks, absolute actuator targets, packed readback, native outcomes and GPU rendering/replay live in the fork. Contact audits, codec workers, scheduling and LeRobot workflows remain here. New collection/evaluation metadata records the installed fork revision separately from the upstream task revision. See [fork development](../../docs/ocbench-workflow.md#ocbench-fork-development) for editable installs and pin updates.
 

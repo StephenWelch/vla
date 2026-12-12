@@ -6,7 +6,7 @@ The native `block-double-task2-v0` controller replaces the planner for the new s
 
 ## OCBench installation
 
-OCBench is a regular installed library from `StephenWelch/ocbench`, pinned to an immutable fork commit in `projects/ocbench-mjwarp/pyproject.toml` and its `uv.lock`. The fork is based on upstream `e2cd2f72110b66bd65afab1b855d81ebc73aeacc`. Its wheel includes native controllers, MJWarp kernels and model assets. Run `bash projects/ocbench-mjwarp/scripts/setup-wsl.sh` for a fresh environment; a separate checkout is not required for normal use.
+OCBench is a regular installed library from `StephenWelch/ocbench`, pinned to an immutable fork commit in `projects/ocbench-mjwarp/pyproject.toml` and its `uv.lock`. The fork branch `vla-integration-v1.0.2` is based on upstream v1.0.2 (`ab6a2c2602b9ac2196e786aea7b7fab2fe779d98`). Earlier fork commits on `vla-integration` are based on upstream `e2cd2f72110b66bd65afab1b855d81ebc73aeacc`. Its wheel includes native controllers, MJWarp kernels and model assets. Run `bash projects/ocbench-mjwarp/scripts/setup-wsl.sh` for a fresh environment; a separate checkout is not required for normal use.
 
 The original upstream installation and parity checks are historical evidence. New reports retain the upstream base revision and separately record the installed simulator source/commit. Existing datasets and checkpoints are not rewritten.
 
@@ -15,7 +15,7 @@ The original upstream installation and parity checks are historical evidence. Ne
 Keep the fork outside this monorepo. With the simulator virtual environment active:
 
 ```bash
-git clone --branch vla-integration git@github.com:StephenWelch/ocbench.git ~/code/ocbench
+git clone --branch vla-integration-v1.0.2 git@github.com:StephenWelch/ocbench.git ~/code/ocbench
 uv pip install --no-deps -e ~/code/ocbench
 MUJOCO_GL=egl python -m pytest ~/code/ocbench/tests/test_vla_extensions.py
 ```
@@ -66,7 +66,7 @@ Generation resumes committed attempts with the original batch layout; completed 
 
 A matched test of 16 episodes, sampling 64 states each with two 640x480 cameras and H.264 CRF 18 encoding, measured 124 paired-camera frames/s at four worlds, 103 at eight and 97 at sixteen. Initialization was excluded; other workloads were active, and this short test is not a full-export speedup measurement. Larger batches increased encoder backpressure, so the default remains four worlds, with one encoder thread per camera and eight queued frames. Override `render_batch_size`, `encoder_threads` and `encoder_queue_size` in the pipeline YAML. Reproduce with `python -m ocbench_mjwarp.benchmark_render --source <collection> --output <benchmark>`.
 
-The direct encoder handoff is pinned to LeRobot 0.6.1. Tests check frame counts, timestamps, episode boundaries, image statistics and camera identity after dataset reload. Raw attempts and previously rendered videos are retained.
+The direct encoder handoff is pinned to the installed LeRobot version, now 0.7.1. Tests check frame counts, timestamps, episode boundaries, image statistics and camera identity after dataset reload. Raw attempts and previously rendered videos are retained.
 
 The complete-episode direct-export check wrote two episodes (3,501 frames) in 32.5 seconds. Reload checks decoded every frame in both cameras and verified raw action/state alignment, timestamps and finite image statistics. Five encoder/contract/native-parity tests passed. Production resumed with batch size four; `pipeline-direct.log` and `pipeline-direct.stderr.log` record this launch.
 
@@ -244,7 +244,7 @@ The completed production export contains 352 successes (483,796 frames) and 46 p
 
 The 102 physically invalid raw attempts are outside this comparison. Both policies use 20,000 optimizer updates, batch size eight, seed 1000, 40-step action chunks and the same cameras/architecture. Loss probes run every 1,000 updates on fixed episode-balanced samples. Rollouts run every 2,000 updates on identical ten train and ten validation seeds, with a 2,500-step limit. Training and validation reset seeds are disjoint. Normalization is fitted separately from each arm's training episodes only; native normalized loss values therefore use each arm's own scale. Held-out task-success metrics use the same reset states and task criteria. Best/latest checkpoint retention is unchanged.
 
-`ocbench_mjwarp.compare` prepares a native LeRobot aggregate without re-encoding, preserves source IDs, outcomes, split labels, randomization annotations and replay states, writes two training configurations, then trains sequentially. For this pinned LeRobot 0.6.1 integration, its module-local video-copy dependency is temporarily replaced with hardlink creation while concatenation is disabled. Immutable MP4s share storage with the sources; the aggregate must be on the same filesystem. Parquet index remapping uses LeRobot's implementation. The success-only configuration includes failure episodes solely in validation, never in its training sampler or normalization statistics.
+`ocbench_mjwarp.compare` prepares a native LeRobot aggregate without re-encoding, preserves source IDs, outcomes, split labels, randomization annotations and replay states, writes two training configurations, then trains sequentially. For the pinned LeRobot integration (0.6.1 at the time, now 0.7.1), its module-local video-copy dependency is temporarily replaced with hardlink creation while concatenation is disabled. Immutable MP4s share storage with the sources; the aggregate must be on the same filesystem. Parquet index remapping uses LeRobot's implementation. The success-only configuration includes failure episodes solely in validation, never in its training sampler or normalization statistics.
 
 ```bash
 MUJOCO_GL=egl python -m ocbench_mjwarp.compare \

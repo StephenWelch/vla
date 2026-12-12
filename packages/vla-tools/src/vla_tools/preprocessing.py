@@ -125,21 +125,5 @@ def configure_training(trainer, settings):
         return pre, post
 
     trainer.make_pre_post_processors = processors
-    if settings.get("use_amp"):
-        expected = {"bfloat16": "bf16", "float16": "fp16"}[settings["amp_dtype"]]
-        from functools import partial
-
-        from accelerate import Accelerator
-        from accelerate.utils import DistributedDataParallelKwargs
-
-        # Use the trainer's explicit Accelerator argument; ACT has no dtype field.
-        trainer.train = partial(
-            trainer.train,
-            accelerator=Accelerator(
-                mixed_precision=expected,
-                step_scheduler_with_optimizer=False,
-                kwargs_handlers=[
-                    DistributedDataParallelKwargs(find_unused_parameters=True)
-                ],
-            ),
-        )
+    # AMP uses the native accelerator.mixed_precision setting from native_config.
+    # install_hooks rejects an Accelerator that silently differs from it.

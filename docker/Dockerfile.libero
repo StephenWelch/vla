@@ -10,8 +10,8 @@ COPY projects/libero /opt/vla/projects/libero
 # The base image is built from LeRobot's development branch. Replace its
 # editable installation with the released version used by this repository.
 RUN uv pip install --python /lerobot/.venv/bin/python --reinstall-package lerobot --no-cache \
-    'lerobot[libero,smolvla,training,evaluation]==0.6.1' 'mujoco==3.8.1' && \
-    python -c "import importlib.metadata; assert importlib.metadata.version('lerobot') == '0.6.1'"
+    'lerobot[libero,smolvla,training,evaluation]==0.7.1' 'hf-libero==0.1.6' 'mujoco==3.3.7' && \
+    python -c "import importlib.metadata; assert importlib.metadata.version('lerobot') == '0.7.1'"
 RUN uv pip install --python /lerobot/.venv/bin/python /opt/vla/packages/vla-tools /opt/vla/projects/libero
 
 # LIBERO asks an interactive setup question on its first import without this.

@@ -55,11 +55,7 @@ class EvaluationProfile:
         self.thread.join()
 
     def wrap(self, function, name):
-        def measured(*args, **kwargs):
-            with self.stage(name):
-                return function(*args, **kwargs)
-
-        return measured
+        return _Measured(self, function, name)
 
     def report(self, frames):
         elapsed = time.perf_counter() - self.started
@@ -73,3 +69,20 @@ class EvaluationProfile:
             "peak_torch_reserved_bytes": self.peak_cuda_reserved,
             "peak_torch_allocated_bytes": self.peak_cuda_allocated,
         }
+
+
+class _Measured:
+    """Time calls to a function or processor and forward its other attributes.
+
+    LeRobot 0.7 rollouts call reset() on the processors they receive.
+    """
+
+    def __init__(self, profile, function, name):
+        self._profile, self._function, self._name = profile, function, name
+
+    def __call__(self, *args, **kwargs):
+        with self._profile.stage(self._name):
+            return self._function(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._function, name)

@@ -10,7 +10,7 @@ VLA research with LeRobot datasets, ACT/SmolVLA training, held-out evaluation, a
 | `configs/ocbench`, `configs/libero` | Reproducible experiment recipes |
 | `docs` | Experiment reports and workflow notes |
 
-Each simulator has its own `pyproject.toml`, `uv.lock`, and environment. OCBench uses MuJoCo 3.14; LIBERO uses 3.8.1. Keep their environments separate. The root environment contains development tooling only.
+Each simulator has its own `pyproject.toml`, `uv.lock`, and environment in `~/envs/ocbench` or `~/envs/libero`. Both use LeRobot 0.7.1. OCBench uses MuJoCo 3.14; LIBERO uses 3.3.7 with `hf-libero` 0.1.6. Keep their environments separate. The root environment contains development tooling only.
 
 ## Setup
 
@@ -20,9 +20,10 @@ In Ubuntu/WSL with an NVIDIA GPU and [uv](https://docs.astral.sh/uv/):
 sudo apt-get install ffmpeg
 bash projects/ocbench-mjwarp/scripts/setup-wsl.sh
 bash projects/libero/scripts/setup-wsl.sh
+source ~/envs/ocbench/bin/activate  # or ~/envs/libero/bin/activate
 ```
 
-See the [OCBench workflow](projects/ocbench-mjwarp/README.md) and [LIBERO workflow](projects/libero/README.md) for storage, environments and simulator assets.
+Set `OCBENCH_ENVIRONMENT` or `LIBERO_ENVIRONMENT` to install elsewhere. See the [OCBench workflow](projects/ocbench-mjwarp/README.md) and [LIBERO workflow](projects/libero/README.md) for storage, environments and simulator assets.
 
 ## Demonstration generation
 
@@ -51,7 +52,7 @@ vla-libero-eval-validation --experiment <run>.experiment.json
 
 Typed defaults are overridden by YAML, then explicit CLI flags. Repeat `--config` to layer local recipes. Pipeline/comparison settings embed the shared `training` configuration; standalone training uses those fields directly. Native LeRobot overrides are a mapping, for example `overrides: {policy.chunk_size: 25, policy.n_action_steps: 25}`.
 
-W&B records losses, periodic simulator metrics, selected videos and provenance. Datasets, model weights, optimizer states, credentials and full videos stay outside Git. OGBench code and launchers have been removed; historical reports remain in `docs`.
+W&B records losses, periodic simulator metrics, selected videos and provenance; LeRobot's Trackio logging stays disabled. Datasets, model weights, optimizer states, credentials and full videos stay outside Git. OGBench code and launchers have been removed; historical reports remain in `docs`.
 
 ## Development
 

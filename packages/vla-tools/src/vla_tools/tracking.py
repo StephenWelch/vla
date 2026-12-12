@@ -214,13 +214,15 @@ class Tracker:
 
 
 def install_native_logging(trainer, settings, record):
-    """Use the native logger interface with one shared run and custom update axes."""
+    """Replace the native Trackio logger with one shared W&B run and custom axes."""
     config = WandbConfig(**settings.get("wandb", {}))
     if not config.enable or config.mode == "disabled":
         return lambda: None
     tracker = None
 
-    class Logger(trainer.WandBLogger):
+    class Logger:
+        """Implement the interface that lerobot_train uses on its Trackio logger."""
+
         def __init__(self, cfg):
             nonlocal tracker
             tracker = Tracker(
@@ -237,9 +239,6 @@ def install_native_logging(trainer, settings, record):
                 },
                 resume=cfg.resume,
             )
-            self.cfg = cfg.wandb
-            self.cfg.disable_artifact = True
-            self.cfg.run_id = tracker.state["run_id"]
 
         def log_dict(self, values, step=None, mode="train", custom_step_key=None):
             # GPU usage is recorded by W&B's system monitor.
@@ -249,7 +248,13 @@ def install_native_logging(trainer, settings, record):
         def log_video(self, path, step, mode="train"):
             tracker.log({}, update=step, videos={f"{mode}/video": path})
 
-    trainer.WandBLogger = Logger
+        def log_policy(self, checkpoint_dir):
+            """Keep checkpoints local; save hooks record their paths."""
+
+        def finish(self):
+            """run_worker finishes the run with its success or failure status."""
+
+    trainer.make_trackio_logger = Logger
     return lambda: tracker
 
 
