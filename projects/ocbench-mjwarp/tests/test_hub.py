@@ -155,6 +155,8 @@ def test_import_uses_shared_gpu_export(release, tmp_path, monkeypatch):
     result = evaluate_task(
         EvalConfig(
             protocol="dataset",
+            # The stub policy has no parameters; this test patches eval_policy.
+            rollout_backend="lerobot",
             checkpoint=tmp_path,
             output=tmp_path / "eval",
             dataset=cfg.output,

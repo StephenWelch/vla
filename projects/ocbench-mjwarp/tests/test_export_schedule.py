@@ -113,7 +113,27 @@ def fake_sim(monkeypatch):
         def close(self):
             self.closed = True
 
+    def replay_images(sim, arrays, frames=None):
+        # Stands in for the fork's TrajectoryRenderer: hold each episode's last state.
+        from ocbench_mjwarp.config import FIELDS
+
+        lengths = [len(episode["action"]) for episode in arrays]
+        for tick in range(max(lengths)):
+            sim.restore(
+                {
+                    key: np.stack(
+                        [
+                            episode[f"sim/{key}"][min(tick, n - 1)]
+                            for episode, n in zip(arrays, lengths, strict=True)
+                        ]
+                    )
+                    for key in FIELDS
+                }
+            )
+            yield tick, sim.render()
+
     monkeypatch.setattr(module, "Simulation", Simulation)
+    monkeypatch.setattr(module, "replay_images", replay_images)
     return instances
 
 
