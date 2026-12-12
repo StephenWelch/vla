@@ -8,7 +8,7 @@ VLA research with LeRobot datasets, ACT/SmolVLA training, held-out evaluation, a
 | `projects/libero` | Single-task ACT training and evaluation from held-out demonstration states |
 | `packages/vla-tools` | YAML/Tyro configuration, training integration, checkpoints and W&B logging |
 | `configs/ocbench`, `configs/libero` | Reproducible experiment recipes |
-| `docs` | Experiment reports and workflow notes |
+| `docs` | Research questions, experiment reports and archived OGBench results |
 
 Each simulator has its own `pyproject.toml`, `uv.lock`, and environment in `~/envs/ocbench` or `~/envs/libero`. Both use LeRobot 0.7.1. OCBench uses MuJoCo 3.14; LIBERO uses 3.3.7 with `hf-libero` 0.1.6. Keep their environments separate. The root environment contains development tooling only.
 
@@ -52,7 +52,7 @@ vla-libero-eval-validation --experiment <run>.experiment.json
 
 Typed defaults are overridden by YAML, then explicit CLI flags. Repeat `--config` to layer local recipes. Pipeline/comparison settings embed the shared `training` configuration; standalone training uses those fields directly. Native LeRobot overrides are a mapping, for example `overrides: {policy.chunk_size: 25, policy.n_action_steps: 25}`.
 
-W&B records losses, periodic simulator metrics, selected videos and provenance; LeRobot's Trackio logging stays disabled. Datasets, model weights, optimizer states, credentials and full videos stay outside Git. OGBench code and launchers have been removed; historical reports remain in `docs`.
+W&B records losses, periodic simulator metrics, selected videos and provenance; LeRobot's Trackio logging stays disabled. Datasets, model weights, optimizer states, credentials and full videos stay outside Git. OGBench code and launchers have been removed; historical reports remain in `docs/archive`.
 
 ## Development
 
@@ -61,7 +61,7 @@ Run each project's tests in its own environment, including shared utility tests:
 ```bash
 python -m pytest projects/ocbench-mjwarp/tests packages/vla-tools/tests
 python -m pytest projects/libero/tests packages/vla-tools/tests
-uv run ruff check packages projects scripts
+uv run ruff check packages projects
 ```
 
-GPU and dataset tests are marked in the OCBench suite. See [OCBench notes](docs/ocbench-workflow.md) and [LIBERO results](docs/libero-act.md).
+GPU and dataset tests are marked in the OCBench suite. See [OCBench notes](docs/reports/ocbench-workflow.md) and [LIBERO results](docs/reports/libero-act.md).

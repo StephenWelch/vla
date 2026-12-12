@@ -15,7 +15,7 @@ MUJOCO_GL=egl vla-libero-train --config configs/libero/libero-drawer-act.yaml
 ```
 
 `hf-libero` 0.1.6 no longer builds an EGL probe, so the environment needs no compiler.
-Download simulator assets with `scripts/download-libero.py` if needed.
+Download simulator assets with `projects/libero/scripts/download-libero.py` if needed.
 New data, LIBERO configuration, checkpoints and logs stay under `outputs/`.
 CLI flags override YAML, for example `--steps 40000 --output outputs/libero-drawer-act-long`.
 `--dry-run` validates settings without downloads or simulator imports.
@@ -89,7 +89,7 @@ reset states (100%)**, evaluated on 2026-10-05. Metrics, all nine videos, the
 episode table and a provenance report were appended to the same W&B run under
 `val/rollout/` and `val/episode_<id>`.
 
-This evaluation uses `scripts/evaluate-libero-validation.py`. It matches the
+This evaluation uses `vla-libero-eval-validation`. It matches the
 complete actions and initial observations of all 43 selected LeRobot episodes
 to `clip-rt/modified_libero_hdf5`, pinned at
 `6a6659f8ac7d580fd594173a0e3abf880c843130`. The source file is
@@ -118,7 +118,7 @@ under `validation-rollouts/`; it is not included in these results.
 To evaluate another completed experiment, run in WSL:
 
 ```bash
-python scripts/evaluate-libero-validation.py --experiment /path/to/run.experiment.json
+vla-libero-eval-validation --experiment /path/to/run.experiment.json
 ```
 
 The source repository/file defaults are specific to this drawer task. Override

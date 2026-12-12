@@ -1,4 +1,4 @@
-> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../README.md) for OCBench and LIBERO.
+> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../../../README.md) for OCBench and LIBERO.
 
 > Archived v1 results. The datasets and OpenGL recording path are retired; raw recordings and historical checkpoints are retained. Use the v2 training workflow for new experiments.
 
@@ -33,7 +33,7 @@ Reloading the final checkpoint and predicting the first action of a fresh chunk 
 
 Metrics use the original normalized five-element commands after checkpoint postprocessing. This is a recorded-frame fit check on training data. It does not measure simulator success, contact quality under the learned policy, or generalization. Do not compare ACT's training loss directly with SmolVLA's flow-matching loss.
 
-The ACT run is at `E:\vla-ogbench\runs\act-pilot-20261004`, with checkpoints at steps 250 and 500. The final policy is `checkpoints\000500\pretrained_model`; `experiment.json`, `train.log`, and `offline-fit.json` retain the detailed evidence. [Machine-readable results](../projects/ogbench-mjwarp/validation/policy-pilots.json) include provenance and the checkpoint hash.
+The ACT run is at `E:\vla-ogbench\runs\act-pilot-20261004`, with checkpoints at steps 250 and 500. The final policy is `checkpoints\000500\pretrained_model`; `experiment.json`, `train.log`, and `offline-fit.json` retain the detailed evidence. [Machine-readable results](validation/policy-pilots.json) include provenance and the checkpoint hash.
 
 ## SmolVLA pilot
 
@@ -77,7 +77,7 @@ LeRobot success requires task completion, finite/valid physics, and contact vali
 
 Both policies timed out in all eleven episodes with valid physics. ACT reset 2034 exceeded the nonpad threshold (1.086 mm), as did SmolVLA reset 2028 (1.781 mm). Both passed contacts on the training reset. No episode reached the task goal, so raw task success and contact-valid success agree. Recorded-frame fit has not translated into task success for these 500-update pilots.
 
-[Machine-readable evaluation results](../projects/ogbench-mjwarp/validation/policy-evaluation.json) retain per-episode outcomes, seeds, checkpoint hashes, configuration, source/version provenance, and video/recording checks.
+[Machine-readable evaluation results](validation/policy-evaluation.json) retain per-episode outcomes, seeds, checkpoint hashes, configuration, source/version provenance, and video/recording checks.
 
 Runs are under each policy's `E:\vla-ogbench\runs\<policy>-pilot-20261004` directory: ACT's training-reset run is `eval-seen-v2`, SmolVLA's is `eval-seen`, and both new-reset runs are `eval-heldout`. Each contains `eval_info.json` and `task-1/videos/eval_episode_*.mp4` (front/wrist views side by side). Logs are adjacent to the evaluation directory. The initial ACT `eval-seen` run completed its rollout but failed to serialize NumPy goal metadata; it was corrected and rerun, and is excluded from results.
 
@@ -127,7 +127,7 @@ Evaluation setup, task execution, and reporting now have separate responsibiliti
 
 All 94 subproject tests (including GPU tests) and 13 training-launcher tests passed. A six-tick, two-world trace with different finish times matched all 144 state/image/outcome/contact arrays within 1e-6 and produced identical episode records. ACT's complete 40-frame offline prediction report matched the original exactly. ACT and SmolVLA each completed an eight-step, three-episode check with two concurrent worlds, exercising partial-batch trimming and video output. Native LeRobot recording saved two frames and reloaded successfully with PyAV.
 
-Cleanup checks are separate from the task-performance results: artifacts are under `E:\vla-ogbench\runs\eval-cleanup`, with [machine-readable validation](../projects/ogbench-mjwarp/validation/evaluation-cleanup.json). Existing checkpoints, datasets, pilot reports, evaluation budgets, and contact thresholds were preserved. These short checks do not add evidence of policy task success.
+Cleanup checks are separate from the task-performance results: artifacts are under `E:\vla-ogbench\runs\eval-cleanup`, with [machine-readable validation](validation/evaluation-cleanup.json). Existing checkpoints, datasets, pilot reports, evaluation budgets, and contact thresholds were preserved. These short checks do not add evidence of policy task success.
 
 ## Cancelled pi0.5 attempt
 

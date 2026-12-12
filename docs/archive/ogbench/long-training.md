@@ -1,4 +1,4 @@
-> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../README.md) for OCBench and LIBERO.
+> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../../../README.md) for OCBench and LIBERO.
 
 # OGBench longer training
 
@@ -27,11 +27,11 @@ Default locations:
 - Annotated LeRobot dataset: `E:/vla-ogbench/datasets/<experiment>`
 - Policies: `E:/vla-ogbench/runs/<experiment>/act` and `smolvla`
 
-Pipeline paths and the scene target accept Tyro flags or YAML through `--config`. Each pipeline saves its resolved `pipeline-config.json`; rerun with this file to reuse collection and resume available policy checkpoints. Pass an existing complete v2 dataset through `--dataset` to skip generation. New pipelines enable [W&B tracking](ogbench-wandb.md); the individual `*-long.yaml` recipes below retain disabled logging. A failed pipeline stops before subsequent phases. Legacy datasets are unsupported; historical raw archives, checkpoints, and reports remain available.
+Pipeline paths and the scene target accept Tyro flags or YAML through `--config`. Each pipeline saves its resolved `pipeline-config.json`; rerun with this file to reuse collection and resume available policy checkpoints. Pass an existing complete v2 dataset through `--dataset` to skip generation. New pipelines enable [W&B tracking](wandb.md); the individual `*-long.yaml` recipes below retain disabled logging. A failed pipeline stops before subsequent phases. Legacy datasets are unsupported; historical raw archives, checkpoints, and reports remain available.
 
 Generation renders front and wrist together before each action, using execution worlds only. CEM candidate worlds have no renderer. Two writing threads compress completed archives with at most four outstanding writes; metadata is committed after its archive. Backpressure bounds memory. The v2 dataset manifest and each policy checkpoint retain camera settings, model identity, image resolution, and renderer versions; evaluation rejects mismatches. State-only v2 recordings can be rendered later with `ogbench-mjwarp rerender --source RAW --output NEW_RAW --batch-size 32`, then exported. The MuJoCo WSLg viewer remains available for state playback.
 
-New pipelines reuse finished execution slots, batch CPU state transfers, and export completed rounds concurrently through one dataset writer. Export streams video directly with blocking encoder queues; metadata and raw episode ordering remain deterministic. The [W&B workflow](ogbench-wandb.md) documents controls, timing reports, and baseline comparisons.
+New pipelines reuse finished execution slots, batch CPU state transfers, and export completed rounds concurrently through one dataset writer. Export streams video directly with blocking encoder queues; metadata and raw episode ordering remain deterministic. The [W&B workflow](wandb.md) documents controls, timing reports, and baseline comparisons.
 
 ## Train or resume one policy
 
@@ -72,11 +72,11 @@ Only the latest resumable checkpoint and best validation checkpoint are retained
 
 ## Batched rendering validation
 
-The v2 integration passed 119 tests, Ruff, PowerShell syntax checks, and scoped legacy-deletion checks. GPU tests cover scene and puzzle colors, wrist motion, unchanged physics, pre-action image alignment, padded batches, replay pixel equality, orphan-archive recovery, bounded writes, and rendering-profile rejection. Seven v1 datasets were removed; the [removal inventory](../projects/ogbench-mjwarp/validation/legacy-dataset-removal.json) records their paths. Historical raw archives and policy checkpoints remain.
+The v2 integration passed 119 tests, Ruff, PowerShell syntax checks, and scoped legacy-deletion checks. GPU tests cover scene and puzzle colors, wrist motion, unchanged physics, pre-action image alignment, padded batches, replay pixel equality, orphan-archive recovery, bounded writes, and rendering-profile rejection. Seven v1 datasets were removed; the [removal inventory](validation/legacy-dataset-removal.json) records their paths. Historical raw archives and policy checkpoints remain.
 
-Fresh collection produced four successful, contact-valid demonstrations from two resets, totaling 505 frames. ACT and SmolVLA each trained for two updates and resumed to three, with separate train/validation loss probes and batched simulator evaluations. Standalone evaluation passed for both policies, as did ACT evaluation through the native LeRobot CLI. All eleven evaluation videos decoded as two 64x32 frames. These short checks verify the pipeline, not task performance. See the [machine-readable results](../projects/ogbench-mjwarp/validation/batched-rendering.json).
+Fresh collection produced four successful, contact-valid demonstrations from two resets, totaling 505 frames. ACT and SmolVLA each trained for two updates and resumed to three, with separate train/validation loss probes and batched simulator evaluations. Standalone evaluation passed for both policies, as did ACT evaluation through the native LeRobot CLI. All eleven evaluation videos decoded as two 64x32 frames. These short checks verify the pipeline, not task performance. See the [machine-readable results](validation/batched-rendering.json).
 
-On the RTX 5090, the warmed renderer produced 64 images (32 worlds, front/wrist, 32x32) in 0.79 ms per batch; initial context creation/rendering took 0.31 seconds. The warmed planner/physics batch took about 0.36 seconds, with about 2.8 GiB total device usage during the benchmark. These timings exclude host skill/contact work and archive writing. [Benchmark details](../projects/ogbench-mjwarp/validation/batched-rendering-benchmark.json) record the configuration. The fresh background v2 pipeline starts with collection and then trains ACT and SmolVLA for 20,000 updates each; consult the live status/log for progress.
+On the RTX 5090, the warmed renderer produced 64 images (32 worlds, front/wrist, 32x32) in 0.79 ms per batch; initial context creation/rendering took 0.31 seconds. The warmed planner/physics batch took about 0.36 seconds, with about 2.8 GiB total device usage during the benchmark. These timings exclude host skill/contact work and archive writing. [Benchmark details](validation/batched-rendering-benchmark.json) record the configuration. The fresh background v2 pipeline starts with collection and then trains ACT and SmolVLA for 20,000 updates each; consult the live status/log for progress.
 
 ## Archived v1 implementation validation
 

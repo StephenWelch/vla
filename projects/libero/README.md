@@ -8,7 +8,7 @@ From the repository root in WSL:
 export LIBERO_DATA_ROOT="$HOME/vla-libero"
 bash projects/libero/scripts/setup-wsl.sh
 source ~/envs/libero/bin/activate
-python scripts/download-libero.py "$LIBERO_DATA_ROOT"
+python projects/libero/scripts/download-libero.py "$LIBERO_DATA_ROOT"
 MUJOCO_GL=egl vla-libero-train --config configs/libero/libero-drawer-act.yaml
 MUJOCO_GL=egl vla-libero-eval-validation --experiment outputs/libero-drawer-act.experiment.json
 ```
@@ -17,4 +17,4 @@ The downloader fetches the simulator assets and the optional LIBERO SmolVLA chec
 
 The CLI accepts YAML through `--config`, with explicit flags taking precedence. Store machine-specific overrides in ignored `configs/local/`. Run output includes the resolved dataset revision, episode IDs, training configuration, metrics and checkpoint paths. Keep these outputs and downloaded data outside Git.
 
-This environment pins `hf-libero` 0.1.6 and MuJoCo 3.3.7, which LIBERO requires to preserve its reset states. It must remain separate from OCBench's MuJoCo 3.14 environment. `LIBERO_ENVIRONMENT` overrides the default `~/envs/libero` location. See the [ACT experiment report](../../docs/libero-act.md) for the drawer task, recorded results and held-out evaluation protocol.
+This environment pins `hf-libero` 0.1.6 and MuJoCo 3.3.7, which LIBERO requires to preserve its reset states. It must remain separate from OCBench's MuJoCo 3.14 environment. `LIBERO_ENVIRONMENT` overrides the default `~/envs/libero` location. See the [ACT experiment report](../../docs/reports/libero-act.md) for the drawer task, recorded results and held-out evaluation protocol.

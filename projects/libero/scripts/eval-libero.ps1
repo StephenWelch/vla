@@ -1,16 +1,16 @@
 param(
     [string]$DataRoot = 'E:\vla-libero',
-    [string]$Image = 'vla-smolvla-libero:0.6.1',
+    [string]$Image = 'vla-smolvla-libero:0.7.1',
     [switch]$FullBenchmark
 )
 
 $ErrorActionPreference = 'Stop'
 $dataRootPath = [System.IO.Path]::GetFullPath($DataRoot)
-$projectPath = Split-Path -Parent $PSScriptRoot
+$repoPath = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $modelPath = Join-Path $dataRootPath 'models\smolvla_libero'
 $assetsPath = Join-Path $dataRootPath 'libero-assets'
 $cachePath = Join-Path $dataRootPath 'container-cache'
-$outputPath = Join-Path $projectPath 'outputs\libero'
+$outputPath = Join-Path $repoPath 'outputs\libero'
 
 if (-not (Test-Path -LiteralPath (Join-Path $modelPath 'model.safetensors'))) {
     throw "Missing checkpoint at $modelPath. Run setup-libero.ps1 first."

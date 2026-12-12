@@ -239,3 +239,6 @@ configs/local/
 *.pth
 .netrc
 *.log
+
+# PyTorch compile caches
+torchinductor_*/

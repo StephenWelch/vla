@@ -1,4 +1,4 @@
-> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../README.md) for OCBench and LIBERO.
+> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../../../README.md) for OCBench and LIBERO.
 
 # OGBench experiment tracking
 
@@ -33,7 +33,7 @@ Benchmark identical-episode export and baseline/optimized eight-scene collection
 
 On the RTX 5090, direct encoding exported the same eight episodes/1,017 frames in 11.7 seconds versus 35.1 seconds with PNG staging (3.0× faster). The two-round, eight-scene pipeline took 227 seconds versus 311 seconds (27% less time). The optimized run produced 16 successes versus 15, with all 16 attempts contact-valid in both runs. These are single-run measurements with the same seeds and planner budgets; scheduling can change numerical trajectories and outcomes.
 
-Regression checks cover 150 tests, including queue saturation, encoder/worker failures, slot reuse, RNG resets, per-episode timeouts, resume, and image alignment. Every benchmark video decoded at 640×480 with exactly one frame per action; state, action, and annotation columns matched between the identical-episode export cases. See the [validation report](../projects/ogbench-mjwarp/validation/pipeline-optimization.json) and [W&B benchmark](https://wandb.ai/rlgoats/vla-ogbench/runs/28whp3ke). The current ACT job was stopped at the user's request; its update-7,000 checkpoint remains available.
+Regression checks cover 150 tests, including queue saturation, encoder/worker failures, slot reuse, RNG resets, per-episode timeouts, resume, and image alignment. Every benchmark video decoded at 640×480 with exactly one frame per action; state, action, and annotation columns matched between the identical-episode export cases. See the [validation report](validation/pipeline-optimization.json) and [W&B benchmark](https://wandb.ai/rlgoats/vla-ogbench/runs/28whp3ke). The current ACT job was stopped at the user's request; its update-7,000 checkpoint remains available.
 
 For individual policies:
 
@@ -44,7 +44,7 @@ For individual policies:
 
 The PowerShell training/evaluation launchers forward the Windows `.netrc` path when present. Credentials stay in memory and are excluded from saved configurations. YAML or Tyro flags override `wandb.enable`, `project`, `entity`, `mode`, `group`, `name`, and `tags`. Examples: `--wandb.group cube-comparison`, `--wandb.mode offline`, or `--wandb.no-enable`. The original `*-long.yaml` recipes retain disabled logging.
 
-Enable standalone evaluation with `--wandb.enable`; its group defaults to the checkpoint's saved group. Use the matching dataset/rendering profile, as in the [training workflow](ogbench-long-training.md).
+Enable standalone evaluation with `--wandb.enable`; its group defaults to the checkpoint's saved group. Use the matching dataset/rendering profile, as in the [training workflow](long-training.md).
 
 ## Metrics and uploads
 
@@ -52,7 +52,7 @@ Renderer revision 2 fixes stale ray-tracing bounds, excludes invisible goal mark
 
 Earlier dataset images and evaluation videos are affected by the renderer bug, including `cube-act-640x480-20261005`. Their policies learned from faulty images and need fresh data and training. Collection, export, training, and evaluation enforce the rendering profile; old files are preserved. The earlier frame-count/alignment checks did not detect incorrect scene visibility. New tests compare geometry IDs against native MuJoCo across cube, scene, and puzzle tasks, multiple worlds, moved objects, and wrist close-ups.
 
-The [corrected diagnostic video](https://wandb.ai/rlgoats/vla-ogbench/runs/suetzq5x) renders one saved demonstration with the fixes; it is not a new policy evaluation. Eight reference views at 640×480 agree with native MuJoCo on over 99.99% of geometry IDs. See the [audit report](../projects/ogbench-mjwarp/validation/rendering-audit.json).
+The [corrected diagnostic video](https://wandb.ai/rlgoats/vla-ogbench/runs/suetzq5x) renders one saved demonstration with the fixes; it is not a new policy evaluation. Eight reference views at 640×480 agree with native MuJoCo on over 99.99% of geometry IDs. See the [audit report](validation/rendering-audit.json).
 
 Native optimizer metrics and periodic `train/probe`, `val/probe`, `train/rollout`, and `val/rollout` metrics share one training run. Plot training metrics against `train/update`: SDK event indices also include evaluations and are not optimizer updates. Collection reports committed episodes, frames, outcomes, planner progress, and episode tables containing randomization factors and contact diagnostics.
 
@@ -67,7 +67,7 @@ wandb sync --append --id RUN_ID /path/to/offline-run-NEXT
 
 ## Validation and interrupted runs
 
-Offline SDK checks exercised dataset reuse, ACT and SmolVLA training through update two then resume to three, periodic train/validation probes and simulator evaluations, and standalone ACT evaluation. These short rollouts test plumbing, not policy performance. An [online smoke run](https://wandb.ai/rlgoats/vla-ogbench/runs/l26g4uli) verified authentication and uploaded dataset reports and episode tables. Results are recorded in [wandb.json](../projects/ogbench-mjwarp/validation/wandb.json).
+Offline SDK checks exercised dataset reuse, ACT and SmolVLA training through update two then resume to three, periodic train/validation probes and simulator evaluations, and standalone ACT evaluation. These short rollouts test plumbing, not policy performance. An [online smoke run](https://wandb.ai/rlgoats/vla-ogbench/runs/l26g4uli) verified authentication and uploaded dataset reports and episode tables. Results are recorded in [wandb.json](validation/wandb.json).
 
 Validation passed 130 tests, Ruff, and PowerShell syntax checks, including offline fallback, stable resume identity, upload selection, and incomplete-checkpoint recovery.
 

@@ -1,4 +1,4 @@
-> Historical experiment log. Earlier benchmark commands, flat comparison configs, and OGBench references below describe the implementations used for those measurements; they are not current entrypoints. See the [OCBench README](../projects/ocbench-mjwarp/README.md) for the consolidated workflow. The experimental GPU runner and rendered-video re-exporter were removed; `benchmark_render` now measures the production exporter.
+> Historical experiment log. Earlier benchmark commands, flat comparison configs, and OGBench references below describe the implementations used for those measurements; they are not current entrypoints. See the [OCBench README](../../projects/ocbench-mjwarp/README.md) for the consolidated workflow. The experimental GPU runner and rendered-video re-exporter were removed; `benchmark_render` now measures the production exporter.
 
 # OCBench collection and ACT workflow
 

@@ -1,4 +1,4 @@
-> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../README.md) for OCBench and LIBERO.
+> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../../../README.md) for OCBench and LIBERO.
 
 # OCBench planner comparison
 
@@ -21,7 +21,7 @@ OCBench's native implementation already provides much of the reactive behavior w
 
 Our checks are sampled numerical checks, not continuous collision or dynamics proofs. Conversely, native OCBench simulation and a native success label do not establish that a trajectory passes our quality criteria.
 
-Sources: [block controller](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/controllers/block.py), [controller kernels](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/controllers/block_kernels.py), [cube primitives](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/primitives/cube_kernels.py), [primitive interpolation](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/primitives/primitive_kernels.py). Our implementation and prior measurements are documented in [spline generation](ogbench-spline-generation.md).
+Sources: [block controller](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/controllers/block.py), [controller kernels](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/controllers/block_kernels.py), [cube primitives](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/primitives/cube_kernels.py), [primitive interpolation](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/primitives/primitive_kernels.py). Our implementation and prior measurements are documented in [spline generation](spline-generation.md).
 
 ## Randomization and motion quality
 
@@ -55,6 +55,6 @@ The native seven-dimensional action vector is not compatible with existing absol
 
 OCBench's current native pixel-observation path loops through worlds using CPU-side rendering; GPU simulation does not imply batched camera rendering. Reuse our MJWarp renderer after checking camera placement and geometry compatibility. See [native environment implementation](https://github.com/seohongpark/ocbench/blob/e2cd2f72110b66bd65afab1b855d81ebc73aeacc/ocbench/mjwarp/envs/manipulation.py).
 
-The 500-attempt OGBench collection was stopped at zero completed attempts when the user requested OCBench. Its completed 16-attempt pilot and exports remain available. The OCBench dataset/action/evaluation bridge is now implemented; see the [integration report](ocbench-workflow.md) for validation and run status.
+The 500-attempt OGBench collection was stopped at zero completed attempts when the user requested OCBench. Its completed 16-attempt pilot and exports remain available. The OCBench dataset/action/evaluation bridge is now implemented; see the [integration report](../../reports/ocbench-workflow.md) for validation and run status.
 
 For a matched comparison, run both generators on the same OCBench resets and goal, with the same controller interface, termination policy, physical audit and rendering settings. Report warmup separately, attempts and audited successes per minute, valid failures per minute, motion duration, pauses, realized acceleration/jerk and diversity conditioned on outcome. Existing OGBench and OCBench pilot percentages cannot establish which planner is better.

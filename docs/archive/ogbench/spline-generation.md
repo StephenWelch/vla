@@ -1,4 +1,4 @@
-> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../README.md) for OCBench and LIBERO.
+> Historical report: the OGBench package and its commands have been removed. See the [current workspace guide](../../../README.md) for OCBench and LIBERO.
 
 # Spline stacking demonstrations
 
