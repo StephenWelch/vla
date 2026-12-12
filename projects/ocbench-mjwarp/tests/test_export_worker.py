@@ -3,7 +3,7 @@ import sys
 import time
 
 import pytest
-from ocbench_mjwarp.export_worker import wait_for_progress
+from ocbench_mjwarp.export.export_worker import wait_for_progress
 
 
 def test_watchdog_kills_and_reaps_stuck_worker(tmp_path):
@@ -40,7 +40,7 @@ def test_supervisor_retries_without_removing_checkpoint(tmp_path, monkeypatch):
     from dataclasses import dataclass
     from pathlib import Path
 
-    from ocbench_mjwarp import export_worker
+    from ocbench_mjwarp.export import export_worker
 
     @dataclass
     class Config:

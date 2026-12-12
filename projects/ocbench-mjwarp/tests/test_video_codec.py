@@ -2,7 +2,7 @@ import json
 
 import numpy as np
 import pytest
-from ocbench_mjwarp.video_codec import (
+from ocbench_mjwarp.export.video_codec import (
     LiveVideoCodec,
     create_encoder,
     dataset_encoding,
@@ -108,7 +108,7 @@ def test_live_codec_matches_export_without_frame_delay(image_size):
 
 @pytest.mark.gpu
 def test_compressed_environment_reset_and_step():
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
 
     env = OCBenchVectorEnv(OCBenchEnvConfig(encoding=encoder_options()), 1)
     try:
@@ -152,9 +152,9 @@ def test_nvdec_current_frame_and_buffer_ownership():
 
 @pytest.mark.gpu
 def test_low_resolution_compressed_eval_and_temporal_render():
-    from ocbench_mjwarp.eval_profile import EvaluationProfile
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
-    from ocbench_mjwarp.rollout_frames import RolloutFrames
+    from ocbench_mjwarp.evaluation.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.evaluation.rollout_frames import RolloutFrames
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
 
     config = OCBenchEnvConfig(image_size=(240, 320), encoding=encoder_options())
     env = OCBenchVectorEnv(config, 1)

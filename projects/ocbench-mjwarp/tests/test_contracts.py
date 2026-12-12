@@ -40,8 +40,8 @@ def test_unsupported_task_is_explicit(tmp_path):
 def test_contact_instrumentation_preserves_native_physics():
     import numpy as np
     import warp as wp
-    from ocbench_mjwarp.collect import quality
-    from ocbench_mjwarp.environment import Simulation
+    from ocbench_mjwarp.collect.attempts import quality
+    from ocbench_mjwarp.sim.environment import Simulation
 
     native, audited = Simulation([82001], audit=False), Simulation([82001])
     try:

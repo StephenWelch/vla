@@ -14,10 +14,18 @@ from ocbench.mjwarp.rendering import image_shape
 from vla_tools.encoding import EpisodeVideoEncoder, save_encoded_episode
 from vla_tools.tracking import write_json
 
-from .config import ACTION
-from .dataset import dataset_features, replay_images, replay_renderer
-from .environment import Simulation
-from .episodes import imported, load_arrays, select_episodes
+from ocbench_mjwarp.collect.episodes import (
+    imported,
+    load_arrays,
+    select_episodes,
+)
+from ocbench_mjwarp.config import ACTION
+from ocbench_mjwarp.export.dataset import (
+    dataset_features,
+    replay_images,
+    replay_renderer,
+)
+from ocbench_mjwarp.sim.environment import Simulation
 
 VIEWS = ("front", "wrist")
 KEYS = [f"observation.images.{v}" for v in VIEWS]
@@ -334,7 +342,7 @@ def materialize(config):
                     shutil.rmtree(scratch)  # Only this uncommitted batch's scratch.
                 stamp = time.perf_counter()
                 if gpu:
-                    from .async_video import AsyncVideoPipeline
+                    from ocbench_mjwarp.export.async_video import AsyncVideoPipeline
 
                     replay = replay_renderer(
                         sim, arrays, render_batch_frames=config.render_batch_frames

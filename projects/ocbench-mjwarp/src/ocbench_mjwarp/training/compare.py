@@ -12,7 +12,7 @@ from vla_tools.config import parse_args
 from vla_tools.hooks import scene_split
 from vla_tools.tracking import WandbConfig, write_json
 
-from .train import TrainConfig, TrainingConfig
+from ocbench_mjwarp.training.train import TrainConfig, TrainingConfig
 
 
 @dataclass
@@ -96,7 +96,7 @@ def selections(manifest, exclude_pick_retries=True, exclude_mistakes=False):
 
 
 def prepare(config):
-    from .prepare import validate_prepared
+    from ocbench_mjwarp.collect.prepare import validate_prepared
 
     if config.output.exists():
         raise FileExistsError(f"Comparison output already exists: {config.output}")
@@ -235,7 +235,13 @@ def run(config):
         )
         try:
             subprocess.run(
-                [sys.executable, "-m", "ocbench_mjwarp.train", "--config", str(path)],
+                [
+                    sys.executable,
+                    "-m",
+                    "ocbench_mjwarp.training.train",
+                    "--config",
+                    str(path),
+                ],
                 check=True,
             )
         except BaseException as error:

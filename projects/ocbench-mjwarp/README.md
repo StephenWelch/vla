@@ -25,6 +25,8 @@ Export defaults to async NVENC with four episodes per batch, four timestamps per
 
 The setup script installs OCBench as a regular package from an immutable commit of the [StephenWelch fork](https://github.com/StephenWelch/ocbench/tree/vla-integration-v1.0.2), including its simulator assets; no separate OCBench checkout is needed. It also installs the `gpu-video` extra required by the default exporter. Benchmarks and tuning options are recorded in the [workflow guide](../../docs/reports/ocbench-workflow.md#temporal-rendering-and-packet-buffering).
 
+The `ocbench_mjwarp` package groups modules by stage: `sim` (environments and contact diagnostics), `collect` (generation, Hub import and dataset preparation), `export` (camera replay, video encoding and LeRobot export), `evaluation` (rollouts and diagnostics) and `training` (the LeRobot worker and comparisons). Shared contracts, the CLI and the pipeline stay at the package root.
+
 Simulator stepping callbacks, absolute actuator targets, packed readback, native outcomes and GPU rendering/replay live in the fork. Contact audits, codec workers, scheduling and LeRobot workflows remain here. New collection/evaluation metadata records the installed fork revision separately from the upstream task revision. See [fork development](../../docs/reports/ocbench-workflow.md#ocbench-fork-development) for editable installs and pin updates.
 
 Training and loss validation use TorchCodec CPU video decoding by default. Override `video_backend: pyav` in YAML (or `--video-backend pyav`) for the fallback. Policy resizing remains separate from full-resolution video decoding.
@@ -33,8 +35,8 @@ Prepare an audited combined dataset once, then reuse it across comparisons:
 
 ```bash
 ocbench-mjwarp prepare-dataset --datasets outputs/stack/datasets --output outputs/stack/datasets/all
-python -m ocbench_mjwarp.compare --config configs/ocbench/act-clean-actions-320-amp.yaml --dataset outputs/stack/datasets/all --output outputs/comparison --training-root outputs/comparison/training
-python -m ocbench_mjwarp.benchmark_render --source outputs/stack --output outputs/export-benchmark --limit 2
+python -m ocbench_mjwarp.training.compare --config configs/ocbench/act-clean-actions-320-amp.yaml --dataset outputs/stack/datasets/all --output outputs/comparison --training-root outputs/comparison/training
+python -m ocbench_mjwarp.export.benchmark_render --source outputs/stack --output outputs/export-benchmark --limit 2
 ```
 
 Existing combined comparison datasets can be passed directly with `--dataset`. Comparisons retain the same unfiltered holdout and select training IDs without copying videos. Clean successes exclude pick retries and mistakes; missing annotations are rejected.

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import mujoco
 import numpy as np
 import pytest
-from ocbench_mjwarp.collect import stable_stack
+from ocbench_mjwarp.collect.attempts import stable_stack
 
 
 @pytest.mark.parametrize("half_size", [0.02, 0.03])

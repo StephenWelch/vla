@@ -6,7 +6,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from ocbench_mjwarp.eval_protocol import random_seeds, reference_metrics, suite
+from ocbench_mjwarp.evaluation.eval_protocol import (
+    random_seeds,
+    reference_metrics,
+    suite,
+)
 
 
 def test_seed_suite_is_unique_reproducible_and_batch_independent():
@@ -20,7 +24,7 @@ def test_seed_suite_is_unique_reproducible_and_batch_independent():
 
 
 def test_random_suite_never_selects_imported_validation_states(tmp_path):
-    from ocbench_mjwarp.evaluate import EvalConfig
+    from ocbench_mjwarp.evaluation.evaluate import EvalConfig
 
     config = EvalConfig(checkpoint=tmp_path, output=tmp_path, dataset=tmp_path)
     rows = [{"seed": 77, "dataset_split": "val", "seed_kind": "replay_id"}]
@@ -67,9 +71,9 @@ def test_batched_reference_evaluation_uses_all_200_fresh_resets(
 ):
     from lerobot import envs
     from lerobot.scripts import lerobot_eval
-    from ocbench_mjwarp import lerobot_env
-    from ocbench_mjwarp.evaluate import EvalConfig, evaluate_task
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig
+    from ocbench_mjwarp.evaluation.evaluate import EvalConfig, evaluate_task
+    from ocbench_mjwarp.sim import lerobot_env
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig
 
     (tmp_path / "manifest.json").write_text(
         json.dumps(
@@ -167,9 +171,10 @@ def test_batched_reference_evaluation_uses_all_200_fresh_resets(
 def test_periodic_config_uses_one_random_suite_with_requested_batch(
     tmp_path, monkeypatch
 ):
-    from ocbench_mjwarp import evaluate, training
     from ocbench_mjwarp.config import ACTION
-    from ocbench_mjwarp.train import TrainingConfig
+    from ocbench_mjwarp.evaluation import evaluate
+    from ocbench_mjwarp.training import hooks as training
+    from ocbench_mjwarp.training.train import TrainingConfig
 
     defaults = TrainingConfig()
     assert defaults.eval_episodes == 200 and defaults.eval_batch_size == 4
@@ -216,8 +221,8 @@ def test_periodic_config_uses_one_random_suite_with_requested_batch(
 @pytest.mark.parametrize("backend", ["lerobot", "chunked"])
 def test_native_episode_records_match_upstream_outcomes(backend):
     import torch
-    from ocbench_mjwarp.device_env import DeviceEnvironment
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
+    from ocbench_mjwarp.sim.device_env import DeviceEnvironment
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
 
     cls = DeviceEnvironment if backend == "chunked" else OCBenchVectorEnv
     env = cls(
@@ -263,9 +268,9 @@ def test_packed_native_inputs_and_outcomes_match_reference(monkeypatch):
     import copy
 
     import warp as wp
-    from ocbench_mjwarp import eval_protocol
-    from ocbench_mjwarp.device_env import DeviceEnvironment
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig
+    from ocbench_mjwarp.evaluation import eval_protocol
+    from ocbench_mjwarp.sim.device_env import DeviceEnvironment
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig
 
     env = DeviceEnvironment(OCBenchEnvConfig(native_metrics=True), 4)
     try:

@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from ocbench.mjwarp.rendering import TemporalRenderer
 
-from .video_codec import LiveVideoCodec
+from ocbench_mjwarp.export.video_codec import LiveVideoCodec
 
 
 class RolloutFrames:

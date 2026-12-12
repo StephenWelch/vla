@@ -1,7 +1,7 @@
 """Parity diagnostics must survive different termination times and batching."""
 
 import numpy as np
-from ocbench_mjwarp.benchmark_eval import trace_errors
+from ocbench_mjwarp.evaluation.benchmark_eval import trace_errors
 
 
 def row(seeds, steps, values, done):

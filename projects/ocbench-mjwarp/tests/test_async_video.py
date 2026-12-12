@@ -17,8 +17,8 @@ def test_async_buffer_ownership_and_worker_failure(
     tmp_path, monkeypatch, depth, fail, batch
 ):
     from ocbench.mjwarp.rendering import BatchRenderer
-    from ocbench_mjwarp import gpu_video
-    from ocbench_mjwarp.async_video import AsyncVideoPipeline
+    from ocbench_mjwarp.export import gpu_video
+    from ocbench_mjwarp.export.async_video import AsyncVideoPipeline
 
     lengths = [9, 6]
     encoders = []

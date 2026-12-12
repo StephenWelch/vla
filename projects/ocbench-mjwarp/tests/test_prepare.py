@@ -4,10 +4,14 @@ import json
 from dataclasses import replace
 
 import pytest
-from ocbench_mjwarp.compare import Config, prepare
+from ocbench_mjwarp.collect.prepare import (
+    PrepareConfig,
+    prepare_dataset,
+    validate_prepared,
+)
 from ocbench_mjwarp.config import ACTION
-from ocbench_mjwarp.prepare import PrepareConfig, prepare_dataset, validate_prepared
-from ocbench_mjwarp.train import TrainConfig
+from ocbench_mjwarp.training.compare import Config, prepare
+from ocbench_mjwarp.training.train import TrainConfig
 from vla_tools.config import parse_args
 
 

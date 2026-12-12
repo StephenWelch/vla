@@ -58,7 +58,7 @@ def supervise(config):
     command = [
         sys.executable,
         "-m",
-        "ocbench_mjwarp.export_worker",
+        "ocbench_mjwarp.export.export_worker",
         "--config",
         str(spec),
     ]
@@ -102,8 +102,8 @@ def supervise(config):
 if __name__ == "__main__":
     from vla_tools.config import parse_args
 
-    from .dataset import ExportConfig
-    from .materialize import materialize
+    from ocbench_mjwarp.export.dataset import ExportConfig
+    from ocbench_mjwarp.export.materialize import materialize
 
     config = parse_args(ExportConfig)
     result = materialize(config)

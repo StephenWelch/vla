@@ -6,8 +6,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from ocbench_mjwarp.episodes import load_arrays, records, select_episodes
-from ocbench_mjwarp.hub import ImportConfig, boundaries, import_dataset
+from ocbench_mjwarp.collect.episodes import load_arrays, records, select_episodes
+from ocbench_mjwarp.collect.hub import ImportConfig, boundaries, import_dataset
 
 
 @pytest.fixture
@@ -89,9 +89,9 @@ def test_boundaries_reject_missing_endpoint_and_misaligned_metadata():
 def test_import_uses_shared_gpu_export(release, tmp_path, monkeypatch):
     import av
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
-    from ocbench_mjwarp.dataset import ExportConfig
-    from ocbench_mjwarp.materialize import materialize
-    from ocbench_mjwarp.prepare import validate_prepared
+    from ocbench_mjwarp.collect.prepare import validate_prepared
+    from ocbench_mjwarp.export.dataset import ExportConfig
+    from ocbench_mjwarp.export.materialize import materialize
     from vla_tools.hooks import scene_split
 
     import_dataset(release)
@@ -116,8 +116,8 @@ def test_import_uses_shared_gpu_export(release, tmp_path, monkeypatch):
     assert data[8]["next.truncated"].item()
     assert data[3]["timestamp"].item() == 0
     assert materialize(cfg)["episodes"] == 3
-    from ocbench_mjwarp.train import TrainConfig
-    from ocbench_mjwarp.training import validate_profiles
+    from ocbench_mjwarp.training.hooks import validate_profiles
+    from ocbench_mjwarp.training.train import TrainConfig
     from vla_tools.train import training_plan
 
     plan = training_plan(
@@ -138,8 +138,8 @@ def test_import_uses_shared_gpu_export(release, tmp_path, monkeypatch):
 
     from lerobot.policies.act.configuration_act import ACTConfig
     from lerobot.scripts import lerobot_eval
-    from ocbench_mjwarp.evaluate import EvalConfig, evaluate_task
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig
+    from ocbench_mjwarp.evaluation.evaluate import EvalConfig, evaluate_task
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig
 
     def one_step(env, *args, **kwargs):
         env.reset(seed=[kwargs["start_seed"]])
@@ -182,8 +182,8 @@ def test_import_uses_shared_gpu_export(release, tmp_path, monkeypatch):
 
 
 def test_missing_audits_cannot_become_clean_or_replay_successes(release, tmp_path):
-    from ocbench_mjwarp.compare import selections
-    from ocbench_mjwarp.replay_check import Config, run
+    from ocbench_mjwarp.collect.replay_check import Config, run
+    from ocbench_mjwarp.training.compare import selections
 
     import_dataset(release)
     with pytest.raises(ValueError, match="unknown contact audits"):
@@ -196,7 +196,7 @@ def test_imported_action_statistics_exclude_validation():
     from types import SimpleNamespace
 
     from datasets import Dataset
-    from ocbench_mjwarp.actions import prepare_training_views
+    from ocbench_mjwarp.sim.actions import prepare_training_views
 
     datasets = {
         "train": SimpleNamespace(
@@ -249,7 +249,7 @@ def test_replay_identifiers_do_not_alias_real_reset_seeds(tmp_path):
 def test_pilot_yaml_and_nullable_export_selection(tmp_path):
     from pathlib import Path
 
-    from ocbench_mjwarp.dataset import ExportConfig
+    from ocbench_mjwarp.export.dataset import ExportConfig
     from ocbench_mjwarp.pipeline import PipelineConfig
     from vla_tools.config import parse_args
 

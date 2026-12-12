@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 def prepare_views(datasets, stats, settings):
-    from .actions import prepare_training_views
+    from ocbench_mjwarp.sim.actions import prepare_training_views
 
     mode = settings.get("action_mode", "delta")
     if mode != "delta" or settings.get("percentile_normalization"):
@@ -30,8 +30,8 @@ def evaluate_rollout(
     preprocessor,
     postprocessor,
 ):
-    from . import evaluate as module
-    from .lerobot_env import OCBenchEnvConfig
+    from ocbench_mjwarp.evaluation import evaluate as module
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig
 
     output = Path(settings["output"])
     cfg = module.EvalConfig(
@@ -79,13 +79,13 @@ def evaluate_rollout(
 def validate_profiles(config):
     import json
 
-    from .config import ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION, ACTION
-    from .profile import profiles
+    from ocbench_mjwarp.config import ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION, ACTION
+    from ocbench_mjwarp.profile import profiles
 
     if config.eval_protocol == "ocbench":
         import ocbench
 
-        from .config import TASK
+        from ocbench_mjwarp.config import TASK
 
         if config.eval_max_steps != ocbench.parse_env_spec(TASK)[3]:
             raise ValueError("OCBench evaluation requires the full native horizon")

@@ -7,8 +7,8 @@ import torch
 import warp as wp
 from ocbench.mjwarp.rendering import BatchRenderer, image_shape
 
-from .config import ACTION, ARM_LIMITS, FIELDS, TASK
-from .contacts import collect_contact_depth, contact_roles
+from ocbench_mjwarp.config import ACTION, ARM_LIMITS, FIELDS, TASK
+from ocbench_mjwarp.sim.contacts import collect_contact_depth, contact_roles
 
 
 class Simulation:

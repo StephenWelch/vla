@@ -8,7 +8,7 @@ import numpy as np
 from vla_tools.config import parse_args
 from vla_tools.tracking import write_json
 
-from .config import (
+from ocbench_mjwarp.config import (
     ABSOLUTE_ACTION,
     ABSOLUTE_GRIPPER_ACTION,
     ACTION,
@@ -16,7 +16,7 @@ from .config import (
     TASK,
     validate_action,
 )
-from .lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
+from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
 
 
 @dataclass
@@ -37,7 +37,7 @@ def run(config):
         raise ValueError("Choose distinct raw episode IDs")
     if not np.isfinite(config.atol) or config.atol <= 0:
         raise ValueError("atol must be finite and positive")
-    from .episodes import records
+    from ocbench_mjwarp.collect.episodes import records
 
     available = {r["episode_id"]: r for r in records(config.source)}
     rows, arrays = [], []
@@ -102,7 +102,7 @@ def run(config):
     for data in arrays:
         actions = data["action"].copy()
         if profile in (ABSOLUTE_GRIPPER_ACTION, ABSOLUTE_ACTION):
-            from .actions import absolute_targets
+            from ocbench_mjwarp.sim.actions import absolute_targets
 
             actions = absolute_targets(
                 actions, data["state"], absolute_arm=profile == ABSOLUTE_ACTION

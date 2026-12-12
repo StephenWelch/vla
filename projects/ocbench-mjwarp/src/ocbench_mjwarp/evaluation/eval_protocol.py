@@ -6,8 +6,8 @@ at the installed OCBench revision (config.COMMIT).
 
 import numpy as np
 
-from .config import COMMIT
-from .provenance import simulator_source
+from ocbench_mjwarp.config import COMMIT
+from ocbench_mjwarp.provenance import simulator_source
 
 
 def random_seeds(seed, count):

@@ -44,7 +44,7 @@ def select_subset(rows, count):
 def run(config):
     import psutil
 
-    from .benchmark_eval import wait_for_training
+    from ocbench_mjwarp.evaluation.benchmark_eval import wait_for_training
 
     if config.repeats < 1:
         raise ValueError("Positive repeat count required")
@@ -64,7 +64,7 @@ def run(config):
     def idle():
         wait_for_training(None)
         return not any(
-            "ocbench_mjwarp.benchmark_eval" in (p.info["cmdline"] or [])
+            "ocbench_mjwarp.evaluation.benchmark_eval" in (p.info["cmdline"] or [])
             for p in psutil.process_iter(["cmdline"])
         )
 
@@ -74,8 +74,8 @@ def run(config):
         status("waiting_for_eval")
         while not idle():
             time.sleep(30)
-        from .dataset import ExportConfig
-        from .episodes import records, select_episodes
+        from ocbench_mjwarp.collect.episodes import records, select_episodes
+        from ocbench_mjwarp.export.dataset import ExportConfig
 
         status("checking")
         os.environ.setdefault("MUJOCO_GL", "egl")

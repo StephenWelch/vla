@@ -9,10 +9,10 @@ import numpy as np
 from ocbench.mjwarp.controllers.block import BlockMjWarpController
 from vla_tools.tracking import Tracker, write_json
 
-from .config import ACTION, COMMIT, FIELDS
-from .environment import Simulation
-from .episodes import records as rows
-from .provenance import simulator_source
+from ocbench_mjwarp.collect.episodes import records as rows
+from ocbench_mjwarp.config import ACTION, COMMIT, FIELDS
+from ocbench_mjwarp.provenance import simulator_source
+from ocbench_mjwarp.sim.environment import Simulation
 
 PLAN_FIELDS = (
     "rng_counter",

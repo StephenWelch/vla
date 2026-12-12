@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from ocbench_mjwarp import replay_check
+from ocbench_mjwarp.collect import replay_check
 from ocbench_mjwarp.config import ACTION, FIELDS, TASK
 
 

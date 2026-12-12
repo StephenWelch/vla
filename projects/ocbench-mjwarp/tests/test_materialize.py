@@ -7,8 +7,8 @@ def test_concurrent_videos_commit_with_native_stats_and_alignment(tmp_path):
     import av
     from lerobot.configs.video import RGBEncoderConfig
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
-    from ocbench_mjwarp.dataset import dataset_features
-    from ocbench_mjwarp.materialize import KEYS, episode_buffer
+    from ocbench_mjwarp.export.dataset import dataset_features
+    from ocbench_mjwarp.export.materialize import KEYS, episode_buffer
     from vla_tools.encoding import EpisodeVideoEncoder, save_encoded_episode
 
     features = dataset_features()
@@ -97,11 +97,11 @@ def test_default_gpu_video_across_batches_and_partial_tail(
 
     import av
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
-    from ocbench_mjwarp import materialize as module
     from ocbench_mjwarp.config import ACTION, FIELDS
-    from ocbench_mjwarp.dataset import ExportConfig
-    from ocbench_mjwarp.environment import Simulation
-    from ocbench_mjwarp.materialize import materialize as export
+    from ocbench_mjwarp.export import materialize as module
+    from ocbench_mjwarp.export.dataset import ExportConfig
+    from ocbench_mjwarp.export.materialize import materialize as export
+    from ocbench_mjwarp.sim.environment import Simulation
 
     source = tmp_path / "source"
     (source / "raw").mkdir(parents=True)

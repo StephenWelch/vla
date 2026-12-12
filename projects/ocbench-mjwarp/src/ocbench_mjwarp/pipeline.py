@@ -11,11 +11,12 @@ from typing import Literal
 from vla_tools.config import parse_args
 from vla_tools.tracking import Tracker, WandbConfig, write_json
 
-from .collect import rows, summarize
+from ocbench_mjwarp.collect.attempts import rows, summarize
+from ocbench_mjwarp.collect.hub import HubConfig
+from ocbench_mjwarp.export.dataset import ExportConfig
+from ocbench_mjwarp.training.train import TrainConfig, TrainingConfig
+
 from .config import CollectionConfig
-from .dataset import ExportConfig
-from .hub import HubConfig
-from .train import TrainConfig, TrainingConfig
 
 
 @dataclass
@@ -220,7 +221,7 @@ def run(config):
             [
                 sys.executable,
                 "-m",
-                "ocbench_mjwarp.train",
+                "ocbench_mjwarp.training.train",
                 "--config",
                 str(root / "train.json"),
             ],

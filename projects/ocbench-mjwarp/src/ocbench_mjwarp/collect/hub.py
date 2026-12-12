@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 from vla_tools.tracking import write_json
 
-from .config import ACTION, TASK
+from ocbench_mjwarp.config import ACTION, TASK
 
 
 @dataclass

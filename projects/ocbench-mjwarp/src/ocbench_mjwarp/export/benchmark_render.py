@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from vla_tools.config import parse_args
 from vla_tools.tracking import write_json
 
-from .dataset import ExportConfig, export
+from ocbench_mjwarp.export.dataset import ExportConfig, export
 
 
 @dataclass

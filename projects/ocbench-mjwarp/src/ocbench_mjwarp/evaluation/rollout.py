@@ -70,7 +70,7 @@ def chunked_evaluate(
         transition_to_policy_action,
     )
 
-    from .rollout_frames import RolloutFrames
+    from ocbench_mjwarp.evaluation.rollout_frames import RolloutFrames
 
     # Saved ACT device/unnormalization steps act independently on every value.
     # Keep arbitrary (potentially stateful) processors on the per-step path.

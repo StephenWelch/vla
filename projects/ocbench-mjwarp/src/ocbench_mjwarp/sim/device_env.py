@@ -5,8 +5,8 @@ import numpy as np
 import torch
 import warp as wp
 
-from .config import ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION, FIELDS
-from .lerobot_env import OCBenchVectorEnv
+from ocbench_mjwarp.config import ABSOLUTE_ACTION, ABSOLUTE_GRIPPER_ACTION, FIELDS
+from ocbench_mjwarp.sim.lerobot_env import OCBenchVectorEnv
 
 
 class DeviceEnvironment(OCBenchVectorEnv):
@@ -138,7 +138,7 @@ class DeviceEnvironment(OCBenchVectorEnv):
         truncated = active & (self.steps >= self.config.max_steps) & ~terminated
         finished = terminated | truncated
         if finished.any():
-            from .collect import stable_stack
+            from ocbench_mjwarp.collect.attempts import stable_stack
 
             length = min(self.tick + 1, 51)
             indices = [(self.tick - length + 1 + i) % 51 for i in range(length)]

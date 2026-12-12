@@ -8,7 +8,7 @@ from vla_tools.config import parse_args
 from vla_tools.train import TrainingConfig as BaseConfig
 from vla_tools.train import normalize_record, train
 
-from .training import validate_profiles
+from ocbench_mjwarp.training.hooks import validate_profiles
 
 
 @dataclass
@@ -44,7 +44,7 @@ def main():
     train(
         parse_args(TrainConfig, transform=read_config),
         validate_profiles,
-        "ocbench_mjwarp.training",
+        "ocbench_mjwarp.training.hooks",
     )
 
 

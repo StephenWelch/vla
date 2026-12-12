@@ -42,8 +42,8 @@ def source(tmp_path):
 
 
 def test_schedule_selection_ties_resume_and_legacy(source, tmp_path):
-    from ocbench_mjwarp.dataset import ExportConfig
-    from ocbench_mjwarp.materialize import export_schedule
+    from ocbench_mjwarp.export.dataset import ExportConfig
+    from ocbench_mjwarp.export.materialize import export_schedule
 
     cfg = ExportConfig(source=source, output=tmp_path / "dataset", limit=4)
     rows = export_schedule(cfg)
@@ -64,8 +64,8 @@ def test_schedule_selection_ties_resume_and_legacy(source, tmp_path):
 
 
 def test_resolution_provenance_and_spaces():
-    from ocbench_mjwarp.dataset import dataset_features
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
+    from ocbench_mjwarp.export.dataset import dataset_features
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
 
     config = OCBenchEnvConfig(rendering={"resolution": [240, 320]})
     assert config.image_size == (240, 320)
@@ -81,7 +81,7 @@ def test_resolution_provenance_and_spaces():
 
 @pytest.fixture
 def fake_sim(monkeypatch):
-    from ocbench_mjwarp import materialize as module
+    from ocbench_mjwarp.export import materialize as module
 
     instances = []
 
@@ -143,8 +143,8 @@ def test_reordered_export_reuses_context_and_preserves_alignment(
     source, fake_sim, tmp_path, overlap
 ):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
-    from ocbench_mjwarp.dataset import ExportConfig
-    from ocbench_mjwarp.materialize import materialize
+    from ocbench_mjwarp.export.dataset import ExportConfig
+    from ocbench_mjwarp.export.materialize import materialize
 
     cfg = ExportConfig(
         source=source,
@@ -180,8 +180,8 @@ def test_reordered_export_reuses_context_and_preserves_alignment(
 def test_failure_preserves_checkpoint_and_rejects_partial_commit(
     source, fake_sim, tmp_path, monkeypatch, failure
 ):
-    from ocbench_mjwarp import materialize as module
-    from ocbench_mjwarp.dataset import ExportConfig
+    from ocbench_mjwarp.export import materialize as module
+    from ocbench_mjwarp.export.dataset import ExportConfig
 
     cfg = ExportConfig(
         source=source,
@@ -217,8 +217,8 @@ def test_failure_preserves_checkpoint_and_rejects_partial_commit(
 
 
 def test_benchmark_subset_covers_length_range_and_splits(source):
-    from ocbench_mjwarp.benchmark_export import select_subset
-    from ocbench_mjwarp.episodes import records
+    from ocbench_mjwarp.collect.episodes import records
+    from ocbench_mjwarp.export.benchmark_export import select_subset
 
     rows = records(source)
     rows = [
@@ -256,8 +256,8 @@ def test_commit_overlaps_render_but_writer_has_one_owner(
 ):
     import threading
 
-    from ocbench_mjwarp import materialize as module
-    from ocbench_mjwarp.dataset import ExportConfig
+    from ocbench_mjwarp.export import materialize as module
+    from ocbench_mjwarp.export.dataset import ExportConfig
 
     entering_commit, next_render = threading.Event(), threading.Event()
     owners = []

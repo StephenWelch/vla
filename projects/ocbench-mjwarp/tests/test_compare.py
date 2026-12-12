@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from ocbench_mjwarp.compare import selections
+from ocbench_mjwarp.training.compare import selections
 from vla_tools.hooks import scene_split
 
 
@@ -40,7 +40,7 @@ def test_shared_holdout_keeps_failures_out_of_success_training(tmp_path):
 
 
 def test_explicit_eval_seeds_yaml_roundtrip(tmp_path):
-    from ocbench_mjwarp.train import TrainConfig
+    from ocbench_mjwarp.training.train import TrainConfig
     from vla_tools.config import parse_args
 
     config = tmp_path / "train.json"
@@ -122,8 +122,8 @@ def test_clean_successes_exclude_high_level_mistakes_and_keep_holdout():
 def test_overfit_requires_clean_training_episode(tmp_path, monkeypatch):
     from ocbench_mjwarp import profile
     from ocbench_mjwarp.config import ACTION
-    from ocbench_mjwarp.train import TrainConfig
-    from ocbench_mjwarp.training import validate_profiles
+    from ocbench_mjwarp.training.hooks import validate_profiles
+    from ocbench_mjwarp.training.train import TrainConfig
 
     monkeypatch.setattr(profile, "profiles", lambda *args: ({}, ACTION))
     row = {

@@ -27,7 +27,7 @@ class AsyncVideoPipeline:
         write_buffer_bytes=8192,
         gop=2,
     ):
-        from .gpu_video import DeviceEncoder
+        from ocbench_mjwarp.export.gpu_video import DeviceEncoder
 
         if buffer_frames < 1 or not 1 <= len(lengths) <= 4 or min(lengths) < 1:
             raise ValueError("Positive buffer depth and 1-4 worlds required")
@@ -70,7 +70,7 @@ class AsyncVideoPipeline:
                     )
                     encoder.profile = profile
                     if image_stats == "uint8":
-                        from .image_stats import ImageStats
+                        from ocbench_mjwarp.export.image_stats import ImageStats
 
                         encoder.stats = {key: ImageStats() for key in encoder.stats}
                 return encoder, stream

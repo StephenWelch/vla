@@ -12,7 +12,7 @@ from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.envs.configs import EnvConfig
 from ocbench.mjwarp.rendering import image_shape
 
-from .config import (
+from ocbench_mjwarp.config import (
     ABSOLUTE_ACTION,
     ABSOLUTE_GRIPPER_ACTION,
     ACTION,
@@ -20,7 +20,7 @@ from .config import (
     TASK,
     validate_action,
 )
-from .environment import Simulation
+from ocbench_mjwarp.sim.environment import Simulation
 
 
 @EnvConfig.register_subclass("ocbench")
@@ -105,7 +105,7 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
         else:
             from ocbench.mjwarp.rendering import BatchRenderer
 
-            from .video_codec import LiveVideoCodec
+            from ocbench_mjwarp.export.video_codec import LiveVideoCodec
 
             if self.sim.renderer is None:
                 self.sim.renderer = BatchRenderer(self.sim.env, stream=self.sim.stream)
@@ -142,7 +142,7 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
                 seeds, self.config.task, image_size=self.config.image_size
             )
         if self.initial_states:
-            from .config import FIELDS
+            from ocbench_mjwarp.config import FIELDS
 
             state = self.sim.snapshot()
             for i, s in enumerate(seeds):
@@ -209,7 +209,7 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
             terminated = active & self.reference_step(action, active)
         truncated = active & (self.steps >= self.config.max_steps) & ~terminated
         for i in np.flatnonzero(terminated | truncated):
-            from .collect import stable_stack
+            from ocbench_mjwarp.collect.attempts import stable_stack
 
             stable = stable_stack(self.sim, {"sim/qpos": np.stack(self.history)[:, i]})
             self.records.append(
@@ -248,7 +248,7 @@ class OCBenchVectorEnv(gym.vector.VectorEnv):
         )
 
     def reference_step(self, action, active, arrays=None):
-        from .eval_protocol import reference_step
+        from ocbench_mjwarp.evaluation.eval_protocol import reference_step
 
         reward, terminated, info = reference_step(self.sim, action, arrays)
         self.reference_reward, self.reference_info = reward, info

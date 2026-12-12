@@ -23,7 +23,7 @@ def view(config):
     import numpy as np
     import ocbench
 
-    from .episodes import records
+    from ocbench_mjwarp.collect.episodes import records
 
     row = next(r for r in records(config.root) if r["episode_id"] == config.episode)
     env = ocbench.make("block-cpu-double-task2-v0")
@@ -50,41 +50,45 @@ def main():
     if command == "list-tasks":
         print(f"{TASK}: Stack one block on top of the other (audited integration)")
     elif command == "generate":
-        from .collect import generate
+        from ocbench_mjwarp.collect.attempts import generate
 
         generate(parse_args(CollectionConfig))
     elif command == "import-hf":
-        from .hub import ImportConfig, import_dataset
+        from ocbench_mjwarp.collect.hub import ImportConfig, import_dataset
 
         print(import_dataset(parse_args(ImportConfig)))
     elif command == "render":
-        from .dataset import RenderConfig, render
+        from ocbench_mjwarp.export.dataset import RenderConfig, render
 
         render(parse_args(RenderConfig))
     elif command == "export":
-        from .dataset import ExportConfig, export
+        from ocbench_mjwarp.export.dataset import ExportConfig, export
 
         print(export(parse_args(ExportConfig)))
     elif command == "benchmark-export":
-        from .benchmark_export import BenchmarkConfig, run
+        from ocbench_mjwarp.export.benchmark_export import BenchmarkConfig, run
 
         run(parse_args(BenchmarkConfig))
     elif command == "benchmark-eval":
-        from .benchmark_eval import BenchmarkConfig, benchmark
+        from ocbench_mjwarp.evaluation.benchmark_eval import BenchmarkConfig, benchmark
 
         benchmark(parse_args(BenchmarkConfig))
     elif command == "verify-eval":
-        from .verify_eval import VerifyConfig, verify
+        from ocbench_mjwarp.evaluation.verify_eval import VerifyConfig, verify
 
         verify(parse_args(VerifyConfig))
     elif command == "prepare-dataset":
-        from .prepare import PrepareConfig, prepare_dataset
+        from ocbench_mjwarp.collect.prepare import (
+            PrepareConfig,
+            prepare_dataset,
+        )
 
         print(prepare_dataset(parse_args(PrepareConfig)))
     elif command == "evaluate-recorded":
         from vla_tools.evaluate import EvalConfig, evaluate
 
-        from .actions import absolute_targets
+        from ocbench_mjwarp.sim.actions import absolute_targets
+
         from .config import ABSOLUTE_ACTION, ACTION
         from .profile import profiles
 
@@ -101,7 +105,7 @@ def main():
     elif command == "view":
         view(parse_args(ViewConfig))
     elif command == "replay-check":
-        from .replay_check import main as replay_main
+        from ocbench_mjwarp.collect.replay_check import main as replay_main
 
         replay_main()
     else:

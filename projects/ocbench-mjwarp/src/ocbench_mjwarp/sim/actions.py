@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .config import ACTION, ARM_LIMITS
+from ocbench_mjwarp.config import ACTION, ARM_LIMITS
 
 
 def absolute_targets(action, state, absolute_arm=False):

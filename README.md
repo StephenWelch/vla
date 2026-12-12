@@ -45,7 +45,7 @@ In the appropriate environment, from the repository root:
 
 ```bash
 vla-ocbench-pipeline --config configs/ocbench/stack-act.yaml
-python -m ocbench_mjwarp.compare --config configs/ocbench/act-clean-actions-320-amp.yaml --dataset outputs/stack/datasets/all --output outputs/comparison --training-root outputs/comparison/training
+python -m ocbench_mjwarp.training.compare --config configs/ocbench/act-clean-actions-320-amp.yaml --dataset outputs/stack/datasets/all --output outputs/comparison --training-root outputs/comparison/training
 vla-libero-train --config configs/libero/libero-drawer-act.yaml
 vla-libero-eval-validation --experiment <run>.experiment.json
 ```

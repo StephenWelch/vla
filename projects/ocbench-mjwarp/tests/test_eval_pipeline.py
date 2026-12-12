@@ -3,16 +3,16 @@ from types import SimpleNamespace
 import av
 import numpy as np
 import pytest
-from ocbench_mjwarp.eval_video import RolloutRecorder, record_environment
-from ocbench_mjwarp.rollout import resolve_backend
+from ocbench_mjwarp.evaluation.eval_video import RolloutRecorder, record_environment
+from ocbench_mjwarp.evaluation.rollout import resolve_backend
 
 
 @pytest.mark.gpu
 def test_failed_frame_consumer_drains_gpu_before_releasing_slots():
     import torch
-    from ocbench_mjwarp.environment import Simulation
-    from ocbench_mjwarp.eval_profile import EvaluationProfile
-    from ocbench_mjwarp.rollout_frames import RolloutFrames
+    from ocbench_mjwarp.evaluation.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.evaluation.rollout_frames import RolloutFrames
+    from ocbench_mjwarp.sim.environment import Simulation
 
     completed = torch.cuda.Event()
 
@@ -141,8 +141,8 @@ def test_chunk_loop_processes_once_per_decision_and_masks_finished_worlds(
     from contextlib import nullcontext
 
     import torch
-    from ocbench_mjwarp import rollout_frames
-    from ocbench_mjwarp.rollout import chunked_evaluate
+    from ocbench_mjwarp.evaluation import rollout_frames
+    from ocbench_mjwarp.evaluation.rollout import chunked_evaluate
 
     calls, actions_seen, captures = [], [], []
 
@@ -260,7 +260,7 @@ def test_chunk_loop_processes_once_per_decision_and_masks_finished_worlds(
 @pytest.mark.gpu
 def test_policy_observation_matches_for_cpu_and_gpu_pixels():
     import torch
-    from ocbench_mjwarp.rollout import policy_observation
+    from ocbench_mjwarp.evaluation.rollout import policy_observation
 
     env = SimpleNamespace(
         state=lambda: np.zeros((1, 18), np.float32),
@@ -283,8 +283,8 @@ def test_policy_observation_matches_for_cpu_and_gpu_pixels():
 def test_packed_state_is_exact_without_physics_or_rendering():
     import torch
     import warp as wp
-    from ocbench_mjwarp.device_env import DeviceEnvironment
-    from ocbench_mjwarp.environment import Simulation
+    from ocbench_mjwarp.sim.device_env import DeviceEnvironment
+    from ocbench_mjwarp.sim.environment import Simulation
 
     rng = np.random.default_rng(42)
     data = SimpleNamespace(
@@ -324,9 +324,9 @@ def test_packed_state_is_exact_without_physics_or_rendering():
 @pytest.mark.gpu
 def test_device_steps_resets_and_history(monkeypatch):
     import torch
-    from ocbench_mjwarp import collect
-    from ocbench_mjwarp.device_env import DeviceEnvironment
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig
+    from ocbench_mjwarp.collect import attempts as collect
+    from ocbench_mjwarp.sim.device_env import DeviceEnvironment
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig
 
     # Independent physics trajectories are not reproducible, even between two
     # reference runs. Check bookkeeping against this run's physical states;
@@ -387,10 +387,10 @@ def test_device_steps_resets_and_history(monkeypatch):
 def test_temporal_frames_are_pixel_exact_for_identical_states(batch, compressed):
     import torch
     from ocbench.mjwarp.rendering import BatchRenderer
-    from ocbench_mjwarp.environment import Simulation
-    from ocbench_mjwarp.eval_profile import EvaluationProfile
-    from ocbench_mjwarp.rollout_frames import RolloutFrames
-    from ocbench_mjwarp.video_codec import LiveVideoCodec, encoder_options
+    from ocbench_mjwarp.evaluation.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.evaluation.rollout_frames import RolloutFrames
+    from ocbench_mjwarp.export.video_codec import LiveVideoCodec, encoder_options
+    from ocbench_mjwarp.sim.environment import Simulation
 
     sim = Simulation([83002], audit=False)
     sim.env._use_cuda_graph = (
@@ -463,9 +463,9 @@ def test_real_act_chunk_execution_on_shared_decision_inputs(
     from lerobot.policies.act.modeling_act import ACTPolicy
     from lerobot.policies.factory import make_pre_post_processors
     from ocbench_mjwarp.config import ABSOLUTE_ACTION, ACTION
-    from ocbench_mjwarp.environment import Simulation
-    from ocbench_mjwarp.evaluate import EvalConfig, evaluate_task
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig
+    from ocbench_mjwarp.evaluation.evaluate import EvalConfig, evaluate_task
+    from ocbench_mjwarp.sim.environment import Simulation
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig
     from vla_tools.preprocessing import (
         configure_chunk_normalization,
         resize_preprocessor,
@@ -609,10 +609,10 @@ def test_four_world_compressed_temporal_observations_match_reference(image_size)
     import torch
     import warp as wp
     from ocbench.mjwarp.rendering import RENDER_FIELDS, BatchRenderer
-    from ocbench_mjwarp.environment import Simulation
-    from ocbench_mjwarp.eval_profile import EvaluationProfile
-    from ocbench_mjwarp.rollout_frames import RolloutFrames
-    from ocbench_mjwarp.video_codec import LiveVideoCodec, encoder_options
+    from ocbench_mjwarp.evaluation.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.evaluation.rollout_frames import RolloutFrames
+    from ocbench_mjwarp.export.video_codec import LiveVideoCodec, encoder_options
+    from ocbench_mjwarp.sim.environment import Simulation
 
     sim = Simulation([83000, 83002, 83003, 83004], audit=False, image_size=image_size)
     sim.env._use_cuda_graph = False
@@ -694,8 +694,8 @@ def test_device_contact_thresholds_match_reference(monkeypatch):
     """Float32 contact depths must use the reference's float64 audit limits."""
     import torch
     import warp as wp
-    from ocbench_mjwarp.device_env import DeviceEnvironment
-    from ocbench_mjwarp.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
+    from ocbench_mjwarp.sim.device_env import DeviceEnvironment
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig, OCBenchVectorEnv
 
     limits = np.array([0.001, 0.003], dtype=np.float32)
     depths = np.array(

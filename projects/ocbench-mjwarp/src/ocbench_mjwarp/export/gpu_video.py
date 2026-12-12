@@ -6,7 +6,7 @@ from fractions import Fraction
 import av
 from lerobot.datasets.compute_stats import RunningQuantileStats
 
-from .video_codec import create_encoder, encoder_options
+from ocbench_mjwarp.export.video_codec import create_encoder, encoder_options
 
 KEYS = ("observation.images.front", "observation.images.wrist")
 

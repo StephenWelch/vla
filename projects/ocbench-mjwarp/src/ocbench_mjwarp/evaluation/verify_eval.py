@@ -54,12 +54,20 @@ def verify(config: VerifyConfig):
     from vla_tools.preprocessing import policy_autocast
     from vla_tools.tracking import write_json
 
-    from .benchmark_eval import wait_for_training
-    from .device_env import DeviceEnvironment
-    from .eval_profile import EvaluationProfile
-    from .evaluate import EvalConfig, evaluate_task, prepare_evaluation
-    from .lerobot_env import OCBenchVectorEnv
-    from .rollout import chunked_evaluate, device_postprocessor, resolve_backend
+    from ocbench_mjwarp.evaluation.benchmark_eval import wait_for_training
+    from ocbench_mjwarp.evaluation.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.evaluation.evaluate import (
+        EvalConfig,
+        evaluate_task,
+        prepare_evaluation,
+    )
+    from ocbench_mjwarp.evaluation.rollout import (
+        chunked_evaluate,
+        device_postprocessor,
+        resolve_backend,
+    )
+    from ocbench_mjwarp.sim.device_env import DeviceEnvironment
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchVectorEnv
 
     wait_for_training(None)
     fields = (*RENDER_FIELDS, "qpos", "qvel", "site_xpos", "site_xmat")

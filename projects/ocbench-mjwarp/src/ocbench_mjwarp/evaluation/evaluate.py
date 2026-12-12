@@ -39,9 +39,9 @@ class EvalConfig:
 
 
 def prepare_evaluation(config):
-    from .lerobot_env import OCBenchEnvConfig
-    from .profile import profiles
-    from .video_codec import dataset_encoding
+    from ocbench_mjwarp.export.video_codec import dataset_encoding
+    from ocbench_mjwarp.profile import profiles
+    from ocbench_mjwarp.sim.lerobot_env import OCBenchEnvConfig
 
     rendering, actions = profiles(config.dataset, config.checkpoint)
     if config.output.exists():
@@ -50,7 +50,7 @@ def prepare_evaluation(config):
         raise ValueError("Positive evaluation budgets required")
     if config.seeds is not None and len(config.seeds) != config.episodes:
         raise ValueError("Expected one reset seed per episode")
-    from .eval_protocol import protocol_record, suite
+    from ocbench_mjwarp.evaluation.eval_protocol import protocol_record, suite
 
     if config.protocol == "ocbench":
         import ocbench
@@ -91,12 +91,20 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
     from lerobot.envs import make_env_pre_post_processors
     from lerobot.scripts.lerobot_eval import eval_policy
 
-    from . import lerobot_env
-    from .eval_profile import EvaluationProfile
-    from .eval_protocol import protocol_record, reference_metrics, suite
-    from .eval_video import RolloutRecorder, record_environment
-    from .rollout import chunked_evaluate, device_postprocessor, resolve_backend
-    from .video_codec import dataset_encoding
+    from ocbench_mjwarp.evaluation.eval_profile import EvaluationProfile
+    from ocbench_mjwarp.evaluation.eval_protocol import (
+        protocol_record,
+        reference_metrics,
+        suite,
+    )
+    from ocbench_mjwarp.evaluation.eval_video import RolloutRecorder, record_environment
+    from ocbench_mjwarp.evaluation.rollout import (
+        chunked_evaluate,
+        device_postprocessor,
+        resolve_backend,
+    )
+    from ocbench_mjwarp.export.video_codec import dataset_encoding
+    from ocbench_mjwarp.sim import lerobot_env
 
     backend = resolve_backend(config.rollout_backend, policy)
     if config.render_batch_frames not in (1, 2, 4):
@@ -122,7 +130,7 @@ def evaluate_task(config, env_config, policy, pre, post, task_id, *, trace=None)
     if task_config.encoding is not None:
         batch_size = min(batch_size, 4)
     if backend == "chunked":
-        from .device_env import DeviceEnvironment
+        from ocbench_mjwarp.sim.device_env import DeviceEnvironment
 
         env = DeviceEnvironment(task_config, batch_size)
     else:

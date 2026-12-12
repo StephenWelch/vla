@@ -10,9 +10,9 @@ from ocbench.mjwarp.rendering import BatchRenderer, TrajectoryRenderer
 from vla_tools.tracking import write_json
 from vla_tools.video import VideoWriter
 
-from .config import FIELDS
-from .environment import Simulation
-from .episodes import load_arrays, select_episodes
+from ocbench_mjwarp.collect.episodes import load_arrays, select_episodes
+from ocbench_mjwarp.config import FIELDS
+from ocbench_mjwarp.sim.environment import Simulation
 
 
 def replay_renderer(sim, arrays, *, graph=False, render_batch_frames=1, frames=None):
@@ -132,8 +132,8 @@ class ExportConfig:
 
 
 def export(config):
-    from .export_worker import supervise
-    from .materialize import materialize
+    from ocbench_mjwarp.export.export_worker import supervise
+    from ocbench_mjwarp.export.materialize import materialize
 
     return (
         supervise(config) if config.encoder_backend == "async" else materialize(config)

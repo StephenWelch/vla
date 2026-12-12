@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 
-from .config import FIELDS, validate_action
+from ocbench_mjwarp.config import FIELDS, validate_action
 
 
 def imported(row):

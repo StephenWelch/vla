@@ -14,8 +14,8 @@ from vla_tools.config import parse_args
 from vla_tools.hooks import scene_split
 from vla_tools.tracking import write_json
 
-from .episodes import imported
-from .profile import profiles
+from ocbench_mjwarp.collect.episodes import imported
+from ocbench_mjwarp.profile import profiles
 
 
 @dataclass

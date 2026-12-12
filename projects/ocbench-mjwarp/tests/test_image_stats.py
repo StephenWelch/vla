@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from ocbench_mjwarp.image_stats import ImageStats
+from ocbench_mjwarp.export.image_stats import ImageStats
 
 
 @pytest.mark.parametrize("constant", [False, True])

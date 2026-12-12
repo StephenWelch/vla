@@ -85,7 +85,10 @@ def wait_for_training(queue):
         command = process.info["cmdline"] or []
         if any(
             module in command
-            for module in ("ocbench_mjwarp.train", "ocbench_mjwarp.training")
+            for module in (
+                "ocbench_mjwarp.training.train",
+                "ocbench_mjwarp.training.hooks",
+            )
         ):
             raise RuntimeError(
                 f"Training PID {process.pid} is active; benchmark not started"
@@ -100,7 +103,11 @@ def benchmark(config):
     from vla_tools.policy import load_policy
     from vla_tools.tracking import write_json
 
-    from .evaluate import EvalConfig, evaluate_task, prepare_evaluation
+    from ocbench_mjwarp.evaluation.evaluate import (
+        EvalConfig,
+        evaluate_task,
+        prepare_evaluation,
+    )
 
     if config.output.exists():
         raise FileExistsError(config.output)

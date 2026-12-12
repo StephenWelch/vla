@@ -6,8 +6,8 @@ import pytest
 @pytest.mark.parametrize("graph,batch", [(False, 1), (True, 1), (False, 2), (False, 4)])
 def test_device_replay_matches_host_with_unequal_lengths(graph, batch):
     from ocbench_mjwarp.config import FIELDS
-    from ocbench_mjwarp.dataset import replay_renderer
-    from ocbench_mjwarp.environment import Simulation
+    from ocbench_mjwarp.export.dataset import replay_renderer
+    from ocbench_mjwarp.sim.environment import Simulation
 
     sim = Simulation([83000, 83001] * batch, audit=False)
     try:
@@ -50,8 +50,8 @@ def test_device_replay_matches_host_with_unequal_lengths(graph, batch):
 @pytest.mark.parametrize("image_size", [(480, 640), (240, 320)])
 def test_reused_context_matches_fresh_episode_states(image_size):
     from ocbench_mjwarp.config import FIELDS
-    from ocbench_mjwarp.dataset import replay_renderer
-    from ocbench_mjwarp.environment import Simulation
+    from ocbench_mjwarp.export.dataset import replay_renderer
+    from ocbench_mjwarp.sim.environment import Simulation
 
     reused = Simulation([83000, 83001] * 4, audit=False, image_size=image_size)
     try:
