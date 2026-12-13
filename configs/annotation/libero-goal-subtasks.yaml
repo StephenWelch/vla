@@ -1,0 +1,12 @@
+# Subtask lists for LIBERO-Goal tasks, matching the gripper-phase plans used for
+# the SmolVLA subtask runs. Keys are task text (case and spacing are ignored).
+put the bowl on the plate: [pick up the bowl, place the bowl on the plate, release and move away]
+put the wine bottle on the rack: [pick up the wine bottle, place the wine bottle on the rack, release and move away]
+open the top drawer and put the bowl inside: [open the top drawer, pick up the bowl, place the bowl in the top drawer, release and move away]
+put the cream cheese in the bowl: [pick up the cream cheese, place the cream cheese in the bowl, release and move away]
+put the wine bottle on top of the cabinet: [pick up the wine bottle, place the wine bottle on top of the cabinet, release and move away]
+push the plate to the front of the stove: [reach the plate, push the plate to the front of the stove]
+turn on the stove: [reach for the stove knob, turn the stove knob, release and move away]
+put the bowl on the stove: [pick up the bowl, place the bowl on the stove, release and move away]
+put the bowl on top of the cabinet: [pick up the bowl, place the bowl on top of the cabinet, release and move away]
+open the middle drawer of the cabinet: [reach for the middle drawer handle, pull the middle drawer open, release and move away]
