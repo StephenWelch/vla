@@ -46,7 +46,11 @@ class Config:
     policy: str = "lerobot/smolvla_base"
     output: Path = Path("outputs/vision-cache")
     batch_size: int = 64
-    workers: int = 4
+    # Each spawned worker holds approximately 3 GB; WSL has 24 GB.
+    workers: int = 3
+    # Frames per resumable chunk; a failed chunk is tried again.
+    chunk: int = 8192
+    attempts: int = 3
     device: str = "cuda"
     # Encode only the first frames; for tests.
     max_frames: int | None = None
@@ -91,7 +95,11 @@ def read_meta(cache):
 
 
 def build(config):
-    """Encode every frame of the dataset; write the features and meta.json."""
+    """Encode every frame of the dataset; write the features and meta.json.
+
+    The build writes `progress.json` after each chunk. Run the same command
+    again to resume after a failure.
+    """
     import torch
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
@@ -116,29 +124,56 @@ def build(config):
         "resize_imgs_with_padding": list(policy.config.resize_imgs_with_padding),
         "vision_sha256": vision_digest(policy),
         "policy": config.policy,
-        "build": {key: str(value) for key, value in asdict(config).items()},
     }
+    progress_path = output / "progress.json"
+    progress = {"meta": meta, "done": []}
+    if progress_path.exists():
+        progress = json.loads(progress_path.read_text())
+        if progress["meta"] != meta:
+            raise ValueError(f"The partial cache in {output} has other settings.")
     output.mkdir(parents=True, exist_ok=True)
-    stores = {key: open_features(output, key, meta, mode="w+") for key in keys}
+    mode = "r+" if progress["done"] else "w+"
+    stores = {key: open_features(output, key, meta, mode=mode) for key in keys}
+    for start in range(0, frames, config.chunk):
+        if start in progress["done"]:
+            continue
+        indices = range(start, min(start + config.chunk, frames))
+        for attempt in range(1, config.attempts + 1):
+            try:
+                _encode_chunk(policy, dataset, indices, keys, stores, config)
+                break
+            except RuntimeError as error:
+                print(f"chunk {start} attempt {attempt} failed: {error}", flush=True)
+                if attempt == config.attempts:
+                    raise
+        for store in stores.values():
+            store.flush()
+        progress["done"].append(start)
+        progress_path.write_text(json.dumps(progress))
+        print(f"encoded {indices.stop}/{frames} frames", flush=True)
+    meta["build"] = {key: str(value) for key, value in asdict(config).items()}
+    (output / "meta.json").write_text(json.dumps(meta, indent=2))
+    progress_path.unlink()
+    return meta
+
+
+def _encode_chunk(policy, dataset, indices, keys, stores, config):
+    import torch
+
+    # Spawn, as LeRobot does: forked workers inherit CUDA and decoder state.
+    workers = config.workers
     loader = torch.utils.data.DataLoader(
-        torch.utils.data.Subset(dataset, range(frames)),
+        torch.utils.data.Subset(dataset, indices),
         batch_size=config.batch_size,
-        num_workers=config.workers,
+        num_workers=workers,
         pin_memory=config.device == "cuda",
+        multiprocessing_context="spawn" if workers > 0 else None,
     )
-    done = 0
     for batch in loader:
         index = batch["index"].numpy()
         for key in keys:
             features = encode(policy, batch[key].to(config.device, non_blocking=True))
             stores[key][index, 0] = features.to("cpu").view(torch.uint16).numpy()
-        done += len(index)
-        if done % (config.batch_size * 100) < config.batch_size:
-            print(f"encoded {done}/{frames} frames", flush=True)
-    for store in stores.values():
-        store.flush()
-    (output / "meta.json").write_text(json.dumps(meta, indent=2))
-    return meta
 
 
 class _Cache:
