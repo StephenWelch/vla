@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -129,45 +130,51 @@ def write(config: WriteConfig) -> dict:
         record = json.loads(path.read_text())
         if "segments" in record:
             records[int(record["episode_index"])] = record
-    root = _prepare(config)
-    episodes = list(iter_episodes(root))
-    missing = sorted({e.episode_index for e in episodes} - set(records))
+    source_episodes = list(iter_episodes(config.dataset))
+    missing = sorted({e.episode_index for e in source_episodes} - set(records))
     if missing and not config.allow_missing:
         raise ValueError(
             f"{len(missing)} episode(s) lack annotations (first: {missing[:10]}); "
             "annotate them or pass --allow-missing"
         )
 
-    staging_dir = root / ".annotate_staging"
-    if staging_dir.exists():
-        shutil.rmtree(staging_dir)
-    for episode in episodes:
-        record = records.get(episode.episode_index)
-        if record is None:
-            continue
-        if record["length"] != len(episode.frame_timestamps):
-            raise ValueError(
-                f"Episode {episode.episode_index} length changed since annotation"
+    with tempfile.TemporaryDirectory() as staging:
+        staging_dir = Path(staging)
+        for episode in source_episodes:
+            record = records.get(episode.episode_index)
+            if record is None:
+                continue
+            if record["length"] != len(episode.frame_timestamps):
+                raise ValueError(
+                    f"Episode {episode.episode_index} length changed since annotation"
+                )
+            rows = staged_rows(
+                record,
+                episode.frame_timestamps,
+                config.reasoning_style,
+                config.plan,
+                config.trace,
             )
-        rows = staged_rows(
-            record,
-            episode.frame_timestamps,
-            config.reasoning_style,
-            config.plan,
-            config.trace,
-        )
-        EpisodeStaging(staging_dir, episode.episode_index).write(STAGING_MODULE, rows)
+            EpisodeStaging(staging_dir, episode.episode_index).write(
+                STAGING_MODULE, rows
+            )
+        report = StagingValidator().validate(source_episodes, staging_dir)
+        if not report.ok:
+            raise RuntimeError(
+                "Staging validation failed:\n" + "\n".join(report.errors[:20])
+            )
 
-    report = StagingValidator().validate(episodes, staging_dir)
-    if not report.ok:
-        raise RuntimeError(
-            "Staging validation failed:\n" + "\n".join(report.errors[:20])
-        )
-    LanguageColumnsWriter().write_all(episodes, staging_dir, root)
-    Executor._ensure_annotation_metadata_in_info(root)
-    shutil.rmtree(staging_dir)
-    if config.task_suffix:
-        _rewrite_tasks(root, records)
+        root = _prepare(config)
+        try:
+            episodes = list(iter_episodes(root))
+            LanguageColumnsWriter().write_all(episodes, staging_dir, root)
+            Executor._ensure_annotation_metadata_in_info(root)
+            if config.task_suffix:
+                _rewrite_tasks(root, records)
+        except BaseException:
+            if not config.in_place:
+                shutil.rmtree(root, ignore_errors=True)
+            raise
     summary = {
         "root": str(root),
         "episodes_written": len(set(records) & {e.episode_index for e in episodes}),

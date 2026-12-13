@@ -1,7 +1,8 @@
 """Annotate LeRobot v3 episodes with subtask segments and reasoning traces via Gemini.
 
 Each episode's result is a JSON file in ``--annotations``; reruns skip
-finished episodes. ``vla-annotate-write`` turns these files into LeRobot
+finished episodes; a failed episode's billed usage and last response go to
+``failed_episode_*.json``. ``vla-annotate-write`` turns these files into LeRobot
 language columns. The run refuses to start when the estimated cost exceeds
 ``--max-cost-usd`` and stops submitting once measured spend reaches it.
 """
@@ -96,20 +97,51 @@ def _media(
     return gemini.frame_parts(stills), size
 
 
-def annotate_episode(config, client, episode, fps, cameras, catalog) -> dict:
-    subtasks, duration, cards, text, schema = _request(
-        config, episode, fps, cameras, catalog
-    )
+class EpisodeFailure(RuntimeError):
+    """An episode failed; ``record`` keeps billed usage and the last response."""
+
+    def __init__(self, message: str, record: dict):
+        super().__init__(message)
+        self.record = record
+
+
+def _estimate(
+    config, episode: Episode, fps: float, cameras: list[str], subtasks
+) -> tuple[int, int, int]:
     family = pricing.lookup(config.model).family
     thinking = THINKING_TOKENS.get(config.thinking_level, THINKING_TOKENS[None])
-    est_prompt, est_output, frames = request_tokens(
-        config, family, episode.task, subtasks, duration, cameras, 60, thinking
+    return request_tokens(
+        config,
+        family,
+        episode.task,
+        subtasks,
+        episode.length / fps,
+        cameras,
+        60,
+        thinking,
     )
+
+
+def _bill(record: dict, model: str, attempts: list[gemini.Usage]) -> None:
+    """Store per-attempt usage, the final attempt and the summed cost."""
+    record["attempts"] = [asdict(usage) for usage in attempts]
+    record["usage"] = asdict(attempts[-1]) if attempts else None
+    record["cost_usd"] = sum(
+        pricing.request_cost(model, usage.prompt_tokens, usage.output_tokens)
+        for usage in attempts
+    )
+
+
+def annotate_episode(config, client, episode, fps, cameras, catalog) -> dict:
+    subtasks, _, cards, text, schema = _request(config, episode, fps, cameras, catalog)
+    est_prompt, est_output, frames = _estimate(config, episode, fps, cameras, subtasks)
     parts, size = _media(config, episode, cameras)
-    if size > media.INLINE_LIMIT_BYTES:
+    if media.request_bytes(size, text) > media.REQUEST_LIMIT_BYTES:
         raise ValueError(
-            f"Episode {episode.index} media is {size / 1e6:.1f} MB; lower --height or --sample-fps"
+            f"Episode {episode.index} media is {size / 1e6:.1f} MB before base64 encoding; "
+            "lower --height or --sample-fps"
         )
+    options = {k: getattr(config, k) for k in RequestOptions.__dataclass_fields__}
     record = {
         "episode_index": episode.index,
         "task": episode.task,
@@ -118,11 +150,7 @@ def annotate_episode(config, client, episode, fps, cameras, catalog) -> dict:
         "fps": fps,
         "cameras": cameras,
         "model": config.model,
-        "options": asdict(
-            RequestOptions(
-                **{k: getattr(config, k) for k in RequestOptions.__dataclass_fields__}
-            )
-        ),
+        "options": options,
         "style_cards": [asdict(card) for card in cards],
         "estimate": {
             "prompt_tokens": est_prompt,
@@ -134,7 +162,6 @@ def annotate_episode(config, client, episode, fps, cameras, catalog) -> dict:
     if config.dry_run:
         record["prompt"] = text
         return record
-    contents = [*parts, text]
     generation = gemini.generation_config(
         schema,
         config.temperature,
@@ -143,26 +170,33 @@ def annotate_episode(config, client, episode, fps, cameras, catalog) -> dict:
         config.thinking_level,
         config.max_output_tokens,
     )
-    response, raw, usage = gemini.generate(
-        client, config.model, contents, generation, config.retries
-    )
-    segments, warnings = normalize(
-        response.get("segments", []), subtasks, episode.length, fps
-    )
+    try:
+        response, raw, attempts = gemini.generate(
+            client, config.model, [*parts, text], generation, config.retries
+        )
+    except gemini.GenerationError as error:
+        _bill(record, config.model, error.attempts)
+        record["raw_response"] = error.raw
+        raise EpisodeFailure(str(error), record) from error
+    _bill(record, config.model, attempts)
+    record["raw_response"] = raw
+    try:
+        segments, warnings = normalize(
+            response.get("segments", []), subtasks, episode.length, fps
+        )
+    except ValueError as error:
+        raise EpisodeFailure(str(error), record) from error
     choose_traces(segments, config.seed, episode.index)
-    record.update(
-        {
-            "segments": [segment.to_dict() for segment in segments],
-            "warnings": warnings,
-            "usage": asdict(usage),
-            "cost_usd": pricing.request_cost(
-                config.model, usage.prompt_tokens, usage.output_tokens
-            ),
-            "raw_response": raw,
-            "created": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
-        }
-    )
+    record["segments"] = [segment.to_dict() for segment in segments]
+    record["warnings"] = warnings
+    record["created"] = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     return record
+
+
+def _write_json(target: Path, record: dict) -> None:
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False))
+    temporary.replace(target)
 
 
 def run(config: AnnotateConfig, client=None) -> dict:
@@ -174,28 +208,20 @@ def run(config: AnnotateConfig, client=None) -> dict:
     unknown = sorted(set(cameras) - set(info.cameras))
     if unknown:
         raise KeyError(f"Unknown cameras {unknown}; dataset has {list(info.cameras)}")
-    selected = info.select(config.episodes)
+    indices = (
+        list(dict.fromkeys(config.episodes)) if config.episodes is not None else None
+    )
+    selected = info.select(indices)
     for episode in selected:
         catalog(episode.task)  # fail before any request if a task has no subtask list
     pending = [e for e in selected if config.overwrite or not _path(config, e).exists()]
     pending = pending[: config.limit]
 
-    family = pricing.lookup(config.model).family
-    thinking = THINKING_TOKENS.get(config.thinking_level, THINKING_TOKENS[None])
-    estimate = 0.0
+    estimates = {}
     for episode in pending:
-        subtasks = catalog(episode.task)
-        p, o, _ = request_tokens(
-            config,
-            family,
-            episode.task,
-            subtasks,
-            episode.length / info.fps,
-            cameras,
-            60,
-            thinking,
-        )
-        estimate += pricing.request_cost(config.model, p, o)
+        p, o, _ = _estimate(config, episode, info.fps, cameras, catalog(episode.task))
+        estimates[episode.index] = pricing.request_cost(config.model, p, o)
+    estimate = sum(estimates.values())
     print(
         f"{len(pending)} episodes to annotate with {config.model}; estimated ${estimate:.2f}"
     )
@@ -215,23 +241,39 @@ def run(config: AnnotateConfig, client=None) -> dict:
         client = genai.Client()
 
     lock = threading.Lock()
-    spent = 0.0
+    budget = {"spent": 0.0, "reserved": 0.0}
     failures = {}
 
     def work(episode: Episode) -> float:
+        reserve = 0.0 if config.dry_run else estimates[episode.index]
         with lock:
-            if spent >= config.max_cost_usd:
+            if budget["spent"] + budget["reserved"] + reserve > config.max_cost_usd:
                 raise RuntimeError("budget reached; not submitted")
-        record = annotate_episode(config, client, episode, info.fps, cameras, catalog)
+            budget["reserved"] += reserve
+        cost = 0.0
+        try:
+            record = annotate_episode(
+                config, client, episode, info.fps, cameras, catalog
+            )
+            cost = record.get("cost_usd", 0.0)
+        except EpisodeFailure as failure:
+            cost = failure.record.get("cost_usd", 0.0)
+            _write_json(
+                config.annotations / f"failed_{_path(config, episode).name}",
+                failure.record,
+            )
+            raise
+        finally:
+            with lock:
+                budget["reserved"] -= reserve
+                budget["spent"] += cost
         target = (
-            (preview / _path(config, episode).name)
-            if preview
-            else _path(config, episode)
+            preview / _path(config, episode).name if preview else _path(config, episode)
         )
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False))
-        temporary.replace(target)
-        return record.get("cost_usd", 0.0)
+        _write_json(target, record)
+        if not preview:
+            (config.annotations / f"failed_{target.name}").unlink(missing_ok=True)
+        return cost
 
     with ThreadPoolExecutor(max_workers=max(1, config.workers)) as pool:
         futures = {pool.submit(work, episode): episode for episode in pending}
@@ -243,13 +285,11 @@ def run(config: AnnotateConfig, client=None) -> dict:
                 failures[episode.index] = f"{type(error).__name__}: {error}"
                 print(f"episode {episode.index}: {failures[episode.index]}")
                 continue
-            with lock:
-                spent += cost
             if config.dry_run:
                 print(f"episode {episode.index}: preview written")
             else:
                 print(
-                    f"episode {episode.index}: done (${cost:.4f}, total ${spent:.2f})"
+                    f"episode {episode.index}: done (${cost:.4f}, total ${budget['spent']:.2f})"
                 )
 
     summary = {
@@ -258,13 +298,12 @@ def run(config: AnnotateConfig, client=None) -> dict:
         "requested": len(pending),
         "failed": failures,
         "estimated_usd": estimate,
-        "spent_usd": spent,
+        "spent_usd": budget["spent"],
         "dry_run": config.dry_run,
         "finished": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
     }
-    (
-        config.annotations / ("dry_run.json" if config.dry_run else "run.json")
-    ).write_text(json.dumps(summary, indent=2))
+    name = "dry_run.json" if config.dry_run else "run.json"
+    (config.annotations / name).write_text(json.dumps(summary, indent=2))
     return summary
 
 

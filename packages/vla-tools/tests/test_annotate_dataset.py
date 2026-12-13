@@ -156,3 +156,58 @@ def test_annotate_and_write(dataset, tmp_path, mode):
     info = json.loads((output / "meta/info.json").read_text())
     assert "language_persistent" in info["features"]
     assert not (dataset / "meta/vla_annotations.json").exists()  # source untouched
+
+
+class BadModels(FakeModels):
+    def generate_content(self, model, contents, config):
+        response = super().generate_content(model, contents, config)
+        response.text = json.dumps(
+            {"segments": [{"subtask": 9, "start_s": 0, "reasoning": []}]}
+        )
+        return response
+
+
+def test_failures_are_billed_and_recorded(dataset, tmp_path):
+    plans = tmp_path / "plans.yaml"
+    plans.write_text(PLANS)
+    annotations = tmp_path / "annotations"
+    config = AnnotateConfig(
+        dataset=dataset, subtasks=str(plans), annotations=annotations, episodes=[1, 1]
+    )
+    summary = run(config, client=SimpleNamespace(models=BadModels()))
+    assert list(summary["failed"]) == [1]  # duplicate index annotated once
+    failed = json.loads((annotations / "failed_episode_000001.json").read_text())
+    assert failed["cost_usd"] > 0 and summary["spent_usd"] == pytest.approx(
+        failed["cost_usd"]
+    )
+    assert not (annotations / "episode_000001.json").exists()
+
+
+class CostlyModels(FakeModels):
+    def generate_content(self, model, contents, config):
+        response = super().generate_content(model, contents, config)
+        response.usage_metadata.prompt_token_count = 1_000_000  # far above the estimate
+        return response
+
+
+def test_budget_stops_submitting_after_overspend(dataset, tmp_path):
+    plans = tmp_path / "plans.yaml"
+    plans.write_text(PLANS)
+    client = SimpleNamespace(models=CostlyModels())
+    config = AnnotateConfig(
+        dataset=dataset,
+        subtasks=str(plans),
+        annotations=tmp_path / "annotations",
+        workers=1,
+        max_cost_usd=0.05,
+    )
+    summary = run(config, client=client)
+    assert len(client.models.calls) == 1 and len(summary["failed"]) == 1
+    assert summary["spent_usd"] > config.max_cost_usd
+
+
+def test_failed_write_leaves_no_output(dataset, tmp_path):
+    output = tmp_path / "annotated"
+    with pytest.raises(ValueError):
+        write(WriteConfig(dataset=dataset, annotations=tmp_path, output=output))
+    assert not output.exists()

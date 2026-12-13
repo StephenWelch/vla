@@ -210,7 +210,9 @@ def report(config: EstimateConfig, totals: Totals) -> str:
             f"{model_id:<26}{'$' + format(cost['standard_usd'], ',.2f'):>12}"
             f"{'$' + format(cost['batch_usd'], ',.2f'):>12}  {note}"
         )
-    lines.append("vla-annotate sends standard requests; batch is the Batch API rate for comparison.")
+    lines.append(
+        "vla-annotate sends standard requests; batch is the Batch API rate for comparison."
+    )
     return "\n".join(lines)
 
 

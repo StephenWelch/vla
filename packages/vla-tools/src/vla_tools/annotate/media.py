@@ -9,8 +9,12 @@ from pathlib import Path
 
 from vla_tools.annotate.dataset import VideoSpan
 
-# Inline requests are limited to about 20 MB in total.
-INLINE_LIMIT_BYTES = 18 * 1024 * 1024
+# Inline requests are limited to about 20 MB in total, after base64 encoding.
+REQUEST_LIMIT_BYTES = 19_000_000
+
+
+def request_bytes(media_bytes: int, prompt: str) -> int:
+    return 4 * math.ceil(media_bytes / 3) + len(prompt.encode())
 
 
 def sampled_frames(duration: float, sample_fps: float) -> int:

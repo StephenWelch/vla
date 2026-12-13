@@ -2,8 +2,8 @@
 
 Prices are USD per million tokens on the paid Gemini Developer API tier.
 Thinking tokens bill as output. Image and video input bill at the text rate.
-Check https://ai.google.dev/gemini-api/docs/pricing before a large run; pass
-``--price`` overrides to the estimator when Google changes a rate.
+Check https://ai.google.dev/gemini-api/docs/pricing before a large run and
+edit ``MODELS`` when Google changes a rate.
 """
 
 from __future__ import annotations
@@ -168,8 +168,7 @@ def request_cost(
     output_tokens: int,
     batch: bool = False,
     on: dt.date | None = None,
-    override: Rate | None = None,
 ) -> float:
-    rate = override or lookup(model_id).rate(on)
+    rate = lookup(model_id).rate(on)
     input_rate, output_rate = rate.per_million(prompt_tokens, batch)
     return (prompt_tokens * input_rate + output_tokens * output_rate) / 1e6

@@ -17,8 +17,9 @@ vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DAT
 ```
 
 `--dry-run` builds every clip and prompt and writes request previews without
-calling Gemini. Runs resume: finished episodes are skipped, and failures are
-listed for a rerun. A run refuses to start when its estimate exceeds
+calling Gemini. Runs resume: finished episodes are skipped, and a failed
+episode's billed usage and last response are kept in `failed_episode_*.json`
+for a rerun. A run refuses to start when its estimate exceeds
 `--max-cost-usd` (default $5) and stops submitting once measured spend reaches it.
 
 ## Subtask lists

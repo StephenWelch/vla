@@ -166,3 +166,86 @@ def test_estimate_calibrates_from_sample(tmp_path):
     calibrated = estimate(EstimateConfig(calibrate=tmp_path, **base))
     assert calibrated.prompt_tokens == pytest.approx(2 * plain.prompt_tokens, abs=1)
     assert calibrated.output_tokens == pytest.approx(plain.output_tokens / 2, abs=1)
+
+
+class Response:
+    def __init__(self, text, finish="STOP"):
+        from types import SimpleNamespace
+
+        self.text = text
+        self.usage_metadata = SimpleNamespace(
+            prompt_token_count=100, candidates_token_count=10, thoughts_token_count=5
+        )
+        self.candidates = [SimpleNamespace(finish_reason=SimpleNamespace(name=finish))]
+
+
+class Models:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.seeds = []
+
+    def generate_content(self, model, contents, config):
+        self.seeds.append(config.seed)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _client(responses):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(models=Models(responses))
+
+
+def _config():
+    from vla_tools.annotate import gemini
+
+    return gemini.generation_config(
+        prompt.response_schema(3, 1, ["S1"]), 1.0, 7, "low", "low", 64
+    )
+
+
+def test_generate_retries_bad_json_with_new_seed_and_keeps_usage(monkeypatch):
+    from vla_tools.annotate import gemini
+
+    monkeypatch.setattr(gemini.time, "sleep", lambda _: None)
+    client = _client([Response("{bad"), Response('{"segments": []}')])
+    parsed, _, attempts = gemini.generate(client, "m", [], _config(), retries=2)
+    assert parsed == {"segments": []} and len(attempts) == 2
+    assert client.models.seeds[0] == 7 and client.models.seeds[1] != 7
+
+
+def test_generate_does_not_retry_truncation(monkeypatch):
+    from vla_tools.annotate import gemini
+
+    monkeypatch.setattr(gemini.time, "sleep", lambda _: None)
+    client = _client([Response("{cut", finish="MAX_TOKENS"), Response("{}")])
+    with pytest.raises(gemini.GenerationError) as error:
+        gemini.generate(client, "m", [], _config(), retries=3)
+    assert len(error.value.attempts) == 1 and error.value.raw == "{cut"
+
+
+def test_generate_retries_transport_errors(monkeypatch):
+    from vla_tools.annotate import gemini
+
+    class TransportError(Exception):
+        pass
+
+    class ReadTimeout(TransportError):
+        pass
+
+    monkeypatch.setattr(gemini.time, "sleep", lambda _: None)
+    client = _client([ReadTimeout("slow"), Response("{}")])
+    assert gemini.generate(client, "m", [], _config(), retries=1)[0] == {}
+    with pytest.raises(gemini.GenerationError):
+        gemini.generate(
+            _client([ValueError("bad request")]), "m", [], _config(), retries=3
+        )
+
+
+def test_request_size_counts_base64_and_prompt():
+    from vla_tools.annotate import media
+
+    assert media.request_bytes(3, "ab") == 6
+    assert media.request_bytes(15_000_000, "") > media.REQUEST_LIMIT_BYTES
