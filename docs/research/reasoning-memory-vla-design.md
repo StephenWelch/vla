@@ -32,11 +32,15 @@ Only what the sources state. The π1 and Ora technical details are partly unpubl
 - Caches attention KV and the Gated DeltaNet recurrent state, so each decision processes only new observations. Under 1 s at about 258k history tokens on an H100.
 - Reasoning supervision beats subtask-only by 23.3 points on average. Shell game with 5 shuffles: subtask only 60.0%, + narration 73.3%, + latent narration 93.3%.
 
-**Ora** (Amazon FAR with Berkeley and CMU; [repo](https://github.com/amazon-far/Ora), [summary](https://i10x.ai/news/ora-robot-model-open-weights-amazon-far-9b-30-hz-benchmarks)). The project site is ora-omni.github.io; I found no separate "Ora-Omni" model.
+**Ora** (Amazon FAR with Berkeley and CMU; [repo](https://github.com/amazon-far/Ora), [site](https://ora-omni.github.io)). "Ora-Omni" is the site name; the model is Ora, a "Realtime Omni Action Model". Points marked *(repo)* were checked against the serving code in the repo on 2026-12-17; the training code and report are not released.
 
 - 9B, built on Qwen3.5-9B. One interleaved token stream of camera frames, reasoning and actions, with a 1M-token context (5 to 10 minutes).
 - Six times per second it reads three images and arm state, then either writes a short reasoning turn or emits an action chunk. The model decides when to reason.
-- Discrete actions: 4,096 added vocabulary tokens; a frozen 12.6M decoder maps 5 tokens to 5 steps for both arms.
+- Discrete actions (from the press summary, not in the repo): 4,096 added vocabulary tokens and a frozen 12.6M decoder that maps 5 tokens to 5 steps for both arms.
+- *(repo)* **How it decides to reason:** every turn starts with a route token, either `<think>` (a reasoning turn) or the first code of an action chunk. A constrained decoding mask allows only those at slot 0, so "reason or act" is one sampled token, not a separate head. The server allows up to 4 reasoning turns before it must get an action.
+- *(repo)* **Actions:** an FSQ tokenizer. An action turn fills a fixed schedule of slots, each with its own allowed code set, and is decoded to 5 rows of a 20-D bimanual end-effector command (6D rotation, relative to the measured pose at chunk start) at 30 Hz. Chunks run asynchronously and the tail of the current plan seeds the next, so one 5-row chunk is 167 ms, which is where the 6 Hz comes from.
+- *(repo)* **Memory:** each episode keeps a Gated DeltaNet recurrent state plus attention KV with eviction. An action turn's tokens leave attention after the step, while reasoning turns stay resident. Old actions therefore survive only through the recurrent state, and reasoning text is the explicit long-term memory.
+- *(repo)* Text is sampled at temperature 0.1 and actions at 0.6 on the real robot.
 - 13,000 hours of data, mostly teleoperation; RL in simulation. Median latency 58.6 ms per action chunk and 78.8 ms per reasoning turn on a B200. Training details and the report are "coming soon".
 
 **MEM** (see the [MEM notes](mem-smolvla-design.md)): a video ViT with causal temporal attention every fourth layer and past tokens dropped in upper layers, plus a language memory written by a high-level policy and updated only when a subtask succeeds.
@@ -63,10 +67,11 @@ Two sizes:
 
 1. **Latent reasoning block (LongContextVLA).** Append `N` reserved tokens after `P`, train them with cross-entropy on the annotated trace, and let `s` and the action expert read their hidden states. At inference, skip autoregressive decoding; decode text only for logging. This removes the main latency cost of reasoning, and it was their best variant (93.3% vs 73.3% for text narration on 5 shuffles). Train both modes, so text decoding stays available for debugging.
 2. **Two reasoning rates (π1).** Keep task-level reasoning (memory, reasoning, subtask) at decision points, about 1 Hz, which is what the annotator labels now. Add an optional motion-level line ("move the gripper left of the bowl rim") at chunk rate later. That needs a second annotation field.
-3. **Decide when to reason (Ora).** Instead of a fixed 1 Hz, train a reason-or-act token. The decision points give the supervision: emit reasoning at segment starts and periodic points, act otherwise. A cheaper version re-reasons only when the predicted subtask or its confidence changes.
+3. **Decide when to reason (Ora).** Instead of a fixed 1 Hz, train a reason-or-act route token, as Ora does with its first sampled token (`<think>` or an action code). The decision points give the supervision: emit reasoning at segment starts and periodic points, act otherwise. A cheaper version re-reasons only when the predicted subtask or its confidence changes.
 4. **Recurrent text memory (MEM, π1 `<memory>`).** The annotator's `memory` describes only what the window shows. For tasks longer than the window, feed the previous decision's memory as an input and update it when a subtask completes, with rule labels from stage-1 segments as the MEM notes propose. The annotator's `inferable` flag finds where this matters: points marked `no` are those the window alone cannot explain.
 5. **Value conditioning (π1, π*0.6).** A value head on `[P, m, r, s]` connects this design to the prefix critic in the policy and critic design. Disagreement among the sampled traces for the same point, and among the subtasks they imply, is a cheap uncertainty signal for that critic **(guess)**.
-6. **Discrete action tokens (Ora): not now.** A flow-matching expert suits SmolVLA and the critic design. Revisit if the shared backbone moves to one interleaved stream.
+6. **Discrete action tokens (Ora): not now.** A flow-matching expert suits SmolVLA and the critic design. Revisit if the shared backbone moves to one interleaved stream, where Ora's FSQ slots make routing and speculative decoding simple.
+7. **Keep reasoning, drop actions from context (Ora).** When history is cached, keep the reasoning and memory tokens and evict past action tokens, as Ora does. That matches this pipeline, where `m` and `r` are the persistent text and actions are re-predicted each chunk.
 
 ## Training
 
