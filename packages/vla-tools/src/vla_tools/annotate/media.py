@@ -87,3 +87,57 @@ def _ffmpeg(span: VideoSpan, output: list[str]) -> None:
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg failed on {span.path}: {result.stderr.strip()}")
+
+
+def frames_at(
+    span: VideoSpan, fps: float, indices: list[int], height: int
+) -> dict[int, bytes]:
+    """Decode the given episode frame indices as JPEGs, at most ``height`` pixels tall.
+
+    Frame ``i`` is the decoded frame nearest ``from_timestamp + i / fps``, the
+    timestamp LeRobot requests when it loads that frame for a policy.
+    """
+    import io
+
+    import av
+    from PIL import Image
+
+    wanted = sorted(set(indices))
+    if not wanted:
+        return {}
+    targets = {index: span.start + index / fps for index in wanted}
+    best: dict[int, tuple[float, object]] = {}
+    last = max(targets.values()) + 1.0 / fps
+    with av.open(str(span.path)) as container:
+        stream = container.streams.video[0]
+        container.seek(
+            int(max(0.0, span.start - 1.0) / stream.time_base),
+            stream=stream,
+            backward=True,
+        )
+        for frame in container.decode(stream):
+            if frame.pts is None:
+                continue
+            seconds = float(frame.pts * stream.time_base)
+            if seconds > last:
+                break
+            for index, target in targets.items():
+                error = abs(seconds - target)
+                if error < best.get(index, (float("inf"), None))[0]:
+                    best[index] = (error, frame)
+    missing = [i for i in wanted if i not in best or best[i][0] > 0.5 / fps]
+    if missing:
+        raise ValueError(
+            f"No video frame within half a frame of indices {missing[:5]} in {span.path}"
+        )
+    out = {}
+    for index, (_, frame) in best.items():
+        image = frame.to_image()
+        if image.height > height:
+            image = image.resize(
+                (round(image.width * height / image.height), height), Image.BILINEAR
+            )
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=90)
+        out[index] = buffer.getvalue()
+    return out

@@ -1,0 +1,12 @@
+# vla-annotate-reason --config configs/annotation/gemini-reason.yaml --dataset <root> --annotations <dir>
+# Keep the window equal to the policy's image_observation_delta_indices.
+model: gemini-3.8-flash
+height: 256
+media_resolution: low
+traces: 4
+history_frames: 6
+history_stride_s: 1.0
+decision_every_s: 1.0
+thinking_level: minimal
+workers: 4
+max_cost_usd: 5

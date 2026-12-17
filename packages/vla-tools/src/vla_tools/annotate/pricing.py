@@ -1,9 +1,8 @@
 """Gemini prices and media token rules used by the cost estimator.
 
-Prices are USD per million tokens on the paid Gemini Developer API tier.
-Thinking tokens bill as output. Image and video input bill at the text rate.
-Check https://ai.google.dev/gemini-api/docs/pricing before a large run and
-edit ``MODELS`` when Google changes a rate.
+Prices are USD per million tokens on the paid Gemini Developer API tier. Thinking tokens bill as output. Image and video input bill at the
+text rate. Check the pricing pages below before a large run and edit
+``MODELS`` when a rate changes.
 """
 
 from __future__ import annotations
@@ -49,7 +48,7 @@ class Rate:
 @dataclass(frozen=True)
 class Model:
     id: str
-    family: str  # "gemini-3" (Gemini 3.x and 4) or "gemini-2.5" token rules
+    family: str  # media token rules: "gemini-3" (Gemini 3.x and 4) or "gemini-2.5"
     # (effective date, rate) in ascending order; the latest date <= today applies.
     schedule: tuple[tuple[str, Rate], ...]
     note: str = ""
@@ -142,6 +141,10 @@ IMAGE_TOKENS = {
 FRAME_LABEL_TOKENS = 8
 
 
+def image_tokens(family: str, resolution: str) -> int:
+    return IMAGE_TOKENS[family][resolution]
+
+
 def today() -> dt.date:
     return dt.datetime.now(dt.UTC).date()
 
@@ -158,7 +161,7 @@ def media_tokens(family: str, mode: str, resolution: str, frames: int) -> int:
     if mode == "video":
         return frames * VIDEO_FRAME_TOKENS[family][resolution]
     if mode == "frames":
-        return frames * (IMAGE_TOKENS[family][resolution] + FRAME_LABEL_TOKENS)
+        return frames * (image_tokens(family, resolution) + FRAME_LABEL_TOKENS)
     raise ValueError(f"Unknown input mode {mode!r}")
 
 

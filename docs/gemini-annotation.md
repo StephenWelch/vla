@@ -2,7 +2,9 @@
 
 `vla_tools.annotate` labels LeRobot v3 episodes with subtask segments and
 randomized reasoning traces from a Gemini model, then writes them into the
-dataset's native LeRobot 0.7 language columns. It reads any v3 dataset with
+dataset's native LeRobot 0.7 language columns. Stage 1 segments each episode
+from its whole video. Stage 2 writes several reasoning traces per decision
+point from only the frames the policy will see there. It reads any v3 dataset with
 video features; the subtask list for each task is defined in code or YAML and
 inserted into the prompt.
 
@@ -13,6 +15,7 @@ vla-annotate-cost --dataset $DATA --subtasks configs/annotation/libero-goal-subt
 vla-annotate --config configs/annotation/gemini-flash.yaml --dataset $DATA --annotations $DATA-annotations --limit 5
 vla-annotate-cost --dataset $DATA --subtasks configs/annotation/libero-goal-subtasks.yaml --calibrate $DATA-annotations
 vla-annotate --config configs/annotation/gemini-flash.yaml --dataset $DATA --annotations $DATA-annotations --max-cost-usd 20
+vla-annotate-reason --config configs/annotation/gemini-reason.yaml --dataset $DATA --annotations $DATA-annotations --limit 5
 vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DATA-annotated
 ```
 
@@ -52,6 +55,31 @@ episode index, and every trace is assigned a card, so phrasing varies across
 traces and episodes. One trace per segment is chosen at random for the
 dataset; all traces stay in the annotation JSON.
 
+## Decision-point reasoning
+
+`vla-annotate-reason` reads the stage-1 segments and visits decision points:
+each segment start plus every `--decision-every-s` (default 1 s) inside a
+segment. At each point Gemini receives exactly the policy's observation
+window: `--history-frames` (default 6) frames `--history-stride-s` apart
+(default 1 s, as in MEM pre-training) from `--history-cameras`, and the
+current frame from the other `--cameras`. Frames are decoded at the timestamps
+LeRobot loads, and indices before the episode start repeat frame 0, as
+LeRobot pads negative `delta_timestamps`. A test checks the decoded frames
+against `LeRobotDataset`. Each image is labelled with its offset (`-2.0s`,
+`now`).
+
+The request names the next subtask from stage 1 and asks for a progress
+`memory`, `--traces` (default 4) reasoning traces in randomized styles that
+end by choosing that subtask, and whether the frames alone make it the clear
+next step (`inferable`: yes, partly or no, plus the subtask the frames
+suggest). The last two flag points where the window is too short, which is
+where long-term memory is needed. Instructions and style cards come first and
+stay fixed within an episode, so Gemini's implicit prefix caching can apply.
+
+Results go to `<annotations>/reasoning/episode_*.json`, one request per
+point. Reruns request only missing or failed points; the budget and dry-run
+behave as in stage 1.
+
 ## Dataset output
 
 `vla-annotate-write` uses LeRobot's staging, validator and
@@ -63,6 +91,16 @@ start. `reasoning` is a project style registered through LeRobot's
 `vla_tools.annotate.styles.register_reasoning_style()` before rendering it and
 bind it in a recipe as `reasoning: "active_at(t, style=reasoning)"`.
 `--reasoning-style memory` stores traces under a core style instead.
+
+With stage-2 results present, reasoning rows come from the decision points
+instead of segment starts: one seeded random trace per point, persistent until
+the next point, plus a `memory` row at each point. Every trace also goes to
+`meta/vla_reasoning.parquet` with its point, subtask, memory, `inferable` flag
+and the frame indices the annotator saw. `vla_tools.annotate.targets.ReasoningTargets`
+returns the active point for any frame and samples one of its traces, so
+training sees every phrasing; `min_inferable` drops weak points.
+`meta/vla_annotations.json` records the window; set the policy's
+`image_observation_delta_indices` to its `delta_indices`.
 
 `--task-suffix` also rewrites `task_index` to `"<task>. Subtask: <subtask>"`,
 the prompt format of the LIBERO SmolVLA subtask runs. Episode metadata keeps
@@ -89,6 +127,16 @@ camera, three subtasks, 4 fps video, two traces, low thinking), uncalibrated:
 | `gemini-3.5-flash-lite` | $7.14 | $3.57 |
 | `gemini-3.1-pro-preview` | $39.52 | $19.76 |
 
-A second camera adds about 40%; `frames` mode roughly doubles to triples the
+Stage 2 is the larger cost because it makes one request per decision point.
+For the same dataset, with six 1 s history frames from one camera and four traces:
+
+| Settings | `gemini-3.8-flash` | `gemini-3.5-flash-lite` |
+| --- | --- | --- |
+| Point every 1 s, low thinking | $158 | $89 |
+| Point every 1 s, minimal thinking | $100 | $50 |
+| Point every 2 s, minimal thinking | $55 | $28 |
+| Segment starts only, minimal thinking | $17 | $8 |
+
+Images are about two thirds of the input tokens. A second camera adds about 40%; `frames` mode roughly doubles to triples the
 total. `vla-annotate` sends standard requests; the batch column is for
 comparison.

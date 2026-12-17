@@ -30,13 +30,16 @@ def normalize(
     warnings = []
     items = []
     for item in raw:
-        index = int(item.get("subtask", 0)) - 1
+        if not isinstance(item, dict):
+            warnings.append(f"dropped non-object segment {item!r}")
+            continue
+        index = int(item.get("subtask") or 0) - 1
         if not 0 <= index < len(subtasks):
             warnings.append(
                 f"dropped segment with unknown subtask {item.get('subtask')!r}"
             )
             continue
-        start = min(max(round(float(item.get("start_s", 0.0)) * fps), 0), length - 1)
+        start = min(max(round(float(item.get("start_s") or 0.0) * fps), 0), length - 1)
         items.append((start, index, list(item.get("reasoning") or [])))
     if not items:
         raise ValueError("model returned no usable segments")

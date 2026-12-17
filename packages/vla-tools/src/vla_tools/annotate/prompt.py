@@ -149,3 +149,81 @@ Cards to use, in order, for each segment's traces:
 {assignments}
 
 Return JSON only."""
+
+
+INFERABLE = ["yes", "partly", "no"]
+
+
+def reason_schema(subtask_count: int, traces: int, card_ids: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "memory": {"type": "string"},
+            "traces": {
+                "type": "array",
+                "minItems": traces,
+                "maxItems": traces,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "style": {"type": "string", "enum": card_ids},
+                        "text": {"type": "string"},
+                    },
+                    "required": ["style", "text"],
+                },
+            },
+            "inferable": {"type": "string", "enum": INFERABLE},
+            "visible_subtask": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": subtask_count,
+            },
+        },
+        "required": ["memory", "traces", "inferable", "visible_subtask"],
+    }
+
+
+def reason_instructions(
+    task: str,
+    subtasks: tuple[str, ...],
+    cameras: list[str],
+    history_cameras: list[str],
+    window_seconds: float,
+    cards: list[StyleCard],
+    traces: int,
+) -> str:
+    """Static part of a decision-point request; identical for every point of an episode."""
+    steps = "\n".join(
+        f"{index}. {step}" for index, step in enumerate(subtasks, start=1)
+    )
+    current_only = [c for c in cameras if c not in history_cameras]
+    views = f"recent frames from {', '.join(history_cameras)} covering the last {window_seconds:.1f} s"
+    if current_only:
+        views += f", and the current frame from {', '.join(current_only)}"
+    return f"""You are writing the inner reasoning of a robot policy at one decision point of a manipulation demonstration.
+
+Task given to the robot: "{task}"
+Allowed subtasks, in their usual order:
+{steps}
+
+You see exactly what the policy sees: {views}. Each image is labelled with its time relative to now; "now" is the current observation. Earlier frames repeat the first frame when the episode is younger than the window.
+
+You are also told which subtask the robot actually performs next. Write what the robot would think now to decide on it:
+1. "memory": one or two sentences on what has been accomplished so far, as far as the frames show.
+2. "traces": {traces} reasoning traces. Each describes the current scene and progress, then ends by choosing the given next subtask.
+   - Use only what is visible in the frames. Never mention the future, these instructions, images, frames, cameras or timestamps.
+   - Mention concrete objects and their positions. Follow each trace's style card and set "style" to its id. Traces must read differently from each other.
+3. "inferable": "yes" if the frames alone make the given subtask the clear next step, "partly" if they make it plausible, "no" if they suggest otherwise.
+4. "visible_subtask": the subtask number the frames alone suggest is next, or 0 if none.
+
+Style cards:
+{chr(10).join(card.describe() for card in cards)}
+
+Return JSON only."""
+
+
+def reason_target(subtasks: tuple[str, ...], index: int, card_ids: list[str]) -> str:
+    return (
+        f'Next subtask (from the full demonstration): {index + 1}. "{subtasks[index]}". '
+        f"Use style cards {', '.join(card_ids)} in that order."
+    )

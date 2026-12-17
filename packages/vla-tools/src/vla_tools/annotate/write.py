@@ -10,6 +10,14 @@ extension hook; call ``vla_tools.annotate.styles.register_reasoning_style()``
 in any process that renders it, and bind it in a recipe as ``reasoning: "active_at(t, style=reasoning)"``. Pass
 ``--reasoning-style memory`` to store traces under a core style instead.
 
+When ``vla-annotate-reason`` has written ``<annotations>/reasoning``, the
+reasoning rows come from its decision points instead (one randomly chosen
+trace per point, persistent until the next point), each point also gets a
+``memory`` row, and every trace goes to ``meta/vla_reasoning.parquet`` with
+the frame indices the annotator saw. ``vla_tools.annotate.targets`` samples
+from that file during training. The observation window is recorded in
+``meta/vla_annotations.json``; give the policy the same ``delta_indices``.
+
 ``--task-suffix`` also rewrites ``task_index`` so each frame's task reads
 ``"<task>. Subtask: <subtask>"``, the prompt format used for the LIBERO
 SmolVLA subtask runs.
@@ -18,6 +26,7 @@ SmolVLA subtask runs.
 from __future__ import annotations
 
 import json
+import random
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -32,7 +41,7 @@ STAGING_MODULE = "plan"
 
 @dataclass
 class WriteConfig:
-    """Write Gemini annotations into LeRobot language columns."""
+    """Write subtask, memory and reasoning annotations into LeRobot language columns."""
 
     dataset: Path
     """Source LeRobot v3 dataset root."""
@@ -51,6 +60,12 @@ class WriteConfig:
     """Also rewrite task_index to '<task>. Subtask: <subtask>' per frame."""
     allow_missing: bool = False
     """Write even if some episodes have no annotation (they get empty columns)."""
+    decision_points: bool = True
+    """Use <annotations>/reasoning when it exists (stage 2); otherwise per-segment traces."""
+    memory: bool = True
+    """With decision points, add a memory row at each point."""
+    seed: int = 0
+    """Seed for the trace chosen at each decision point."""
 
 
 def _prepare(config: WriteConfig) -> Path:
@@ -73,7 +88,14 @@ def _prepare(config: WriteConfig) -> Path:
 
 
 def staged_rows(
-    record: dict, timestamps: tuple[float, ...], style: str, plan: bool, trace
+    record: dict,
+    timestamps: tuple[float, ...],
+    style: str,
+    plan: bool,
+    trace,
+    points: dict | None = None,
+    memory: bool = True,
+    seed: int = 0,
 ) -> list[dict]:
     rows = []
     if plan:
@@ -84,6 +106,8 @@ def staged_rows(
     for segment in record["segments"]:
         timestamp = timestamps[segment["start_frame"]]
         rows.append(_row("subtask", segment["subtask"], timestamp))
+        if points is not None:
+            continue
         traces = segment.get("reasoning") or []
         if traces:
             index = (
@@ -92,7 +116,24 @@ def staged_rows(
                 else min(trace, len(traces) - 1)
             )
             rows.append(_row(style, traces[index]["text"], timestamp))
+    for point in (points or {}).get("points", []):
+        timestamp = timestamps[point["frame"]]
+        traces = point["traces"]
+        index = (
+            chosen_trace(point, seed, points["episode_index"])
+            if trace is None
+            else min(trace, len(traces) - 1)
+        )
+        rows.append(_row(style, traces[index]["text"], timestamp))
+        if memory and point.get("memory") and style != "memory":
+            rows.append(_row("memory", point["memory"], timestamp))
     return rows
+
+
+def chosen_trace(point: dict, seed: int, episode: int) -> int:
+    return random.Random(f"{seed}:{episode}:{point['frame']}").randrange(
+        len(point["traces"])
+    )
 
 
 def _row(style: str, content: str, timestamp: float) -> dict:
@@ -130,12 +171,20 @@ def write(config: WriteConfig) -> dict:
         record = json.loads(path.read_text())
         if "segments" in record:
             records[int(record["episode_index"])] = record
+    reasoning = _load_reasoning(config, records) if config.decision_points else {}
     source_episodes = list(iter_episodes(config.dataset))
     missing = sorted({e.episode_index for e in source_episodes} - set(records))
     if missing and not config.allow_missing:
         raise ValueError(
             f"{len(missing)} episode(s) lack annotations (first: {missing[:10]}); "
             "annotate them or pass --allow-missing"
+        )
+
+    unreasoned = sorted(set(records) - set(reasoning)) if reasoning else []
+    if unreasoned and not config.allow_missing:
+        raise ValueError(
+            f"{len(unreasoned)} episode(s) lack decision-point reasoning (first: {unreasoned[:10]}); "
+            "run vla-annotate-reason on them, pass --allow-missing, or --no-decision-points"
         )
 
     with tempfile.TemporaryDirectory() as staging:
@@ -154,6 +203,9 @@ def write(config: WriteConfig) -> dict:
                 config.reasoning_style,
                 config.plan,
                 config.trace,
+                reasoning.get(episode.episode_index) if reasoning else None,
+                config.memory,
+                config.seed,
             )
             EpisodeStaging(staging_dir, episode.episode_index).write(
                 STAGING_MODULE, rows
@@ -171,6 +223,8 @@ def write(config: WriteConfig) -> dict:
             Executor._ensure_annotation_metadata_in_info(root)
             if config.task_suffix:
                 _rewrite_tasks(root, records)
+            if reasoning:
+                _write_reasoning(root, reasoning, config.seed, config.trace)
         except BaseException:
             if not config.in_place:
                 shutil.rmtree(root, ignore_errors=True)
@@ -181,10 +235,94 @@ def write(config: WriteConfig) -> dict:
         "episodes_missing": missing,
         "reasoning_style": config.reasoning_style,
         "task_suffix": config.task_suffix,
+        "decision_points": bool(reasoning),
         "warnings": report.warnings,
     }
+    if reasoning:
+        first = next(iter(reasoning.values()))
+        summary.update(
+            {
+                "window": first["window"],
+                "cameras": first["cameras"],
+                "history_cameras": first["history_cameras"],
+                "reasoning_model": first["model"],
+            }
+        )
     (root / "meta" / "vla_annotations.json").write_text(json.dumps(summary, indent=2))
     return summary
+
+
+def _load_reasoning(config: WriteConfig, stage1: dict[int, dict]) -> dict[int, dict]:
+    """Stage-2 records, checked for completeness, current stage-1 segments and one window."""
+    from vla_tools.annotate.reason import fingerprint
+
+    directory = config.annotations / "reasoning"
+    records = {}
+    for path in sorted(directory.glob("episode_*.json")):
+        record = json.loads(path.read_text())
+        incomplete = [p["frame"] for p in record["points"] if "traces" not in p]
+        if incomplete:
+            raise ValueError(
+                f"Episode {record['episode_index']} has decision points without traces "
+                f"(frames {incomplete[:5]}); rerun vla-annotate-reason"
+            )
+        episode = int(record["episode_index"])
+        source = stage1.get(episode)
+        if source is None or record.get("source") != fingerprint(
+            source, record["window"], record["cameras"], record["history_cameras"]
+        ):
+            raise ValueError(
+                f"Episode {episode} reasoning was written for other stage-1 segments; "
+                "rerun vla-annotate-reason"
+            )
+        records[episode] = record
+    if records:
+        keys = {
+            json.dumps(
+                [r["window"], r["cameras"], r["history_cameras"]], sort_keys=True
+            )
+            for r in records.values()
+        }
+        if len(keys) > 1:
+            raise ValueError(
+                "Reasoning records use different observation windows or cameras"
+            )
+    return records
+
+
+def _write_reasoning(
+    root: Path, reasoning: dict[int, dict], seed: int, fixed: int | None
+) -> None:
+    import pandas as pd
+
+    rows = []
+    for episode, record in sorted(reasoning.items()):
+        for point in record["points"]:
+            chosen = (
+                chosen_trace(point, seed, episode)
+                if fixed is None
+                else min(fixed, len(point["traces"]) - 1)
+            )
+            for index, trace in enumerate(point["traces"]):
+                rows.append(
+                    {
+                        "episode_index": episode,
+                        "frame_index": point["frame"],
+                        "segment": point["segment"],
+                        "subtask_index": point["subtask_index"],
+                        "subtask": point["subtask"],
+                        "boundary": point["boundary"],
+                        "memory": point.get("memory", ""),
+                        "inferable": point.get("inferable"),
+                        "visible_subtask": point.get("visible_subtask"),
+                        "trace": index,
+                        "style": trace["style"],
+                        "text": trace["text"],
+                        "chosen": index == chosen,
+                        "observed_frames": json.dumps(point["observed_frames"]),
+                    }
+                )
+    pd.DataFrame(rows).to_parquet(root / "meta" / "vla_reasoning.parquet", index=False)
 
 
 def _rewrite_tasks(root: Path, records: dict[int, dict]) -> None:

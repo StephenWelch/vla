@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from vla_tools.annotate import gemini, media, pricing, prompt
+from vla_tools.annotate import backends, media, pricing, prompt
 from vla_tools.annotate.dataset import Episode, load
 from vla_tools.annotate.estimate import THINKING_TOKENS, request_tokens
 from vla_tools.annotate.options import RequestOptions
@@ -44,7 +44,7 @@ class AnnotateConfig(RequestOptions):
     retries: int = 4
     overwrite: bool = False
     dry_run: bool = False
-    """Build prompts and media and write request previews, without calling Gemini."""
+    """Build prompts and media and write request previews, without calling the model."""
     max_cost_usd: float = 5.0
     """Refuse to start above this estimate; stop submitting once measured spend reaches it."""
 
@@ -88,13 +88,24 @@ def _media(
             for c in cameras
         }
         size = sum(len(data) for data in clips.values())
-        return gemini.video_parts(clips, config.sample_fps), size
+        items = []
+        for camera, data in clips.items():
+            items += [
+                backends.Text(f"Camera {camera}:"),
+                backends.Video(data, config.sample_fps),
+            ]
+        return items, size
     stills = {
         c: media.frames(episode.videos[c], config.sample_fps, config.height)
         for c in cameras
     }
-    size = sum(len(data) for items in stills.values() for _, data in items)
-    return gemini.frame_parts(stills), size
+    size = sum(len(data) for frames in stills.values() for _, data in frames)
+    items = []
+    for camera, frames in stills.items():
+        items.append(backends.Text(f"Camera {camera}:"))
+        for seconds, data in frames:
+            items += [backends.Text(f"t={seconds:.2f}s"), backends.Image(data)]
+    return items, size
 
 
 class EpisodeFailure(RuntimeError):
@@ -122,7 +133,7 @@ def _estimate(
     )
 
 
-def _bill(record: dict, model: str, attempts: list[gemini.Usage]) -> None:
+def _bill(record: dict, model: str, attempts: list[backends.Usage]) -> None:
     """Store per-attempt usage, the final attempt and the summed cost."""
     record["attempts"] = [asdict(usage) for usage in attempts]
     record["usage"] = asdict(attempts[-1]) if attempts else None
@@ -132,7 +143,18 @@ def _bill(record: dict, model: str, attempts: list[gemini.Usage]) -> None:
     )
 
 
-def annotate_episode(config, client, episode, fps, cameras, catalog) -> dict:
+def settings(config) -> backends.Settings:
+    return backends.Settings(
+        config.model,
+        config.media_resolution,
+        config.thinking_level,
+        config.max_output_tokens,
+        config.temperature,
+        config.retries,
+    )
+
+
+def annotate_episode(config, backend, episode, fps, cameras, catalog) -> dict:
     subtasks, _, cards, text, schema = _request(config, episode, fps, cameras, catalog)
     est_prompt, est_output, frames = _estimate(config, episode, fps, cameras, subtasks)
     parts, size = _media(config, episode, cameras)
@@ -162,30 +184,24 @@ def annotate_episode(config, client, episode, fps, cameras, catalog) -> dict:
     if config.dry_run:
         record["prompt"] = text
         return record
-    generation = gemini.generation_config(
-        schema,
-        config.temperature,
-        config.seed + episode.index,
-        config.media_resolution,
-        config.thinking_level,
-        config.max_output_tokens,
-    )
     try:
-        response, raw, attempts = gemini.generate(
-            client, config.model, [*parts, text], generation, config.retries
+        response, raw, attempts = backend.generate(
+            [*parts, backends.Text(text)], schema, config.seed + episode.index
         )
-    except gemini.GenerationError as error:
+    except backends.GenerationError as error:
         _bill(record, config.model, error.attempts)
         record["raw_response"] = error.raw
         raise EpisodeFailure(str(error), record) from error
     _bill(record, config.model, attempts)
     record["raw_response"] = raw
     try:
+        if not isinstance(response, dict):
+            raise TypeError("response is not a JSON object")
         segments, warnings = normalize(
-            response.get("segments", []), subtasks, episode.length, fps
+            response.get("segments") or [], subtasks, episode.length, fps
         )
-    except ValueError as error:
-        raise EpisodeFailure(str(error), record) from error
+    except Exception as error:
+        raise EpisodeFailure(f"{type(error).__name__}: {error}", record) from error
     choose_traces(segments, config.seed, episode.index)
     record["segments"] = [segment.to_dict() for segment in segments]
     record["warnings"] = warnings
@@ -231,79 +247,91 @@ def run(config: AnnotateConfig, client=None) -> dict:
             "raise it to proceed."
         )
 
+    backend = (
+        None if config.dry_run else backends.make_backend(settings(config), client)
+    )
+    summary = execute(
+        config,
+        pending,
+        estimates,
+        lambda episode: annotate_episode(
+            config, backend, episode, info.fps, cameras, catalog
+        ),
+        lambda episode: _path(config, episode).name,
+        key=lambda episode: episode.index,
+    )
+    summary["estimated_usd"] = estimate
+    return summary
+
+
+def execute(config, jobs, estimates, do, name, key) -> dict:
+    """Run jobs on a thread pool under the --max-cost-usd budget.
+
+    ``do(job)`` returns a record with ``cost_usd`` or raises ``EpisodeFailure``;
+    results go to ``config.annotations / name(job)`` (``dry_run/`` previews in a
+    dry run) and failures to ``failed_<name>`` with their billed usage.
+    """
     config.annotations.mkdir(parents=True, exist_ok=True)
     preview = config.annotations / "dry_run" if config.dry_run else None
     if preview:
         preview.mkdir(exist_ok=True)
-    if client is None and not config.dry_run:
-        from google import genai
-
-        client = genai.Client()
-
     lock = threading.Lock()
     budget = {"spent": 0.0, "reserved": 0.0}
     failures = {}
 
-    def work(episode: Episode) -> float:
-        reserve = 0.0 if config.dry_run else estimates[episode.index]
+    def work(job) -> float:
+        reserve = 0.0 if config.dry_run else estimates[key(job)]
         with lock:
             if budget["spent"] + budget["reserved"] + reserve > config.max_cost_usd:
                 raise RuntimeError("budget reached; not submitted")
             budget["reserved"] += reserve
         cost = 0.0
         try:
-            record = annotate_episode(
-                config, client, episode, info.fps, cameras, catalog
-            )
-            cost = record.get("cost_usd", 0.0)
+            record = do(job)
+            cost = record.get("run_cost_usd", record.get("cost_usd", 0.0))
         except EpisodeFailure as failure:
-            cost = failure.record.get("cost_usd", 0.0)
-            _write_json(
-                config.annotations / f"failed_{_path(config, episode).name}",
-                failure.record,
+            cost = failure.record.get(
+                "run_cost_usd", failure.record.get("cost_usd", 0.0)
             )
+            _write_json(config.annotations / f"failed_{name(job)}", failure.record)
             raise
         finally:
             with lock:
                 budget["reserved"] -= reserve
                 budget["spent"] += cost
-        target = (
-            preview / _path(config, episode).name if preview else _path(config, episode)
-        )
+        target = (preview or config.annotations) / name(job)
         _write_json(target, record)
         if not preview:
-            (config.annotations / f"failed_{target.name}").unlink(missing_ok=True)
+            (config.annotations / f"failed_{name(job)}").unlink(missing_ok=True)
         return cost
 
     with ThreadPoolExecutor(max_workers=max(1, config.workers)) as pool:
-        futures = {pool.submit(work, episode): episode for episode in pending}
+        futures = {pool.submit(work, job): job for job in jobs}
         for future in as_completed(futures):
-            episode = futures[future]
+            label = key(futures[future])
             try:
                 cost = future.result()
             except Exception as error:  # noqa: BLE001 - report and continue
-                failures[episode.index] = f"{type(error).__name__}: {error}"
-                print(f"episode {episode.index}: {failures[episode.index]}")
+                failures[label] = f"{type(error).__name__}: {error}"
+                print(f"{label}: {failures[label]}")
                 continue
             if config.dry_run:
-                print(f"episode {episode.index}: preview written")
+                print(f"{label}: preview written")
             else:
-                print(
-                    f"episode {episode.index}: done (${cost:.4f}, total ${budget['spent']:.2f})"
-                )
+                print(f"{label}: done (${cost:.4f}, total ${budget['spent']:.2f})")
 
     summary = {
         "dataset": str(config.dataset),
         "model": config.model,
-        "requested": len(pending),
+        "requested": len(jobs),
         "failed": failures,
-        "estimated_usd": estimate,
         "spent_usd": budget["spent"],
         "dry_run": config.dry_run,
         "finished": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
     }
-    name = "dry_run.json" if config.dry_run else "run.json"
-    (config.annotations / name).write_text(json.dumps(summary, indent=2))
+    stage = getattr(config, "stage_name", "run")
+    file = f"{stage}_dry_run.json" if config.dry_run else f"{stage}.json"
+    (config.annotations / file).write_text(json.dumps(summary, indent=2))
     return summary
 
 

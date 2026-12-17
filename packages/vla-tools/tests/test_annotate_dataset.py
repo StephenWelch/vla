@@ -117,6 +117,7 @@ def test_annotate_and_write(dataset, tmp_path, mode):
         "prompt_tokens": 1000,
         "output_tokens": 250,
         "thinking_tokens": 50,
+        "cached_tokens": 0,
     }
     assert run(config, client=client)["requested"] == 0  # finished episodes are skipped
 
@@ -211,3 +212,118 @@ def test_failed_write_leaves_no_output(dataset, tmp_path):
     with pytest.raises(ValueError):
         write(WriteConfig(dataset=dataset, annotations=tmp_path, output=output))
     assert not output.exists()
+
+
+class ReasonModels:
+    """Fake Gemini for decision points: echoes the image labels it was shown."""
+
+    def __init__(self):
+        self.calls = []
+
+    def generate_content(self, model, contents, config):
+        texts = [part.text for part in contents if part.text]
+        images = [part for part in contents if part.inline_data is not None]
+        self.calls.append((texts, len(images)))
+        cards = config.response_json_schema["properties"]["traces"]["items"][
+            "properties"
+        ]["style"]["enum"]
+        body = {
+            "memory": f"memory {len(self.calls)}",
+            "traces": [
+                {"style": cards[i], "text": f"trace {i} of call {len(self.calls)}"}
+                for i in range(3)
+            ],
+            "inferable": "yes",
+            "visible_subtask": 1,
+        }
+        usage = SimpleNamespace(
+            prompt_token_count=500, candidates_token_count=100, thoughts_token_count=0
+        )
+        return SimpleNamespace(
+            text=json.dumps(body), usage_metadata=usage, candidates=[]
+        )
+
+
+def test_reason_sees_policy_window_and_writes_all_traces(dataset, tmp_path):
+    from vla_tools.annotate.reason import ReasonConfig
+    from vla_tools.annotate.reason import run as reason
+    from vla_tools.annotate.targets import ReasoningTargets
+
+    plans = tmp_path / "plans.yaml"
+    plans.write_text(PLANS)
+    annotations = tmp_path / "annotations"
+    run(
+        AnnotateConfig(
+            dataset=dataset, subtasks=str(plans), annotations=annotations, mode="frames"
+        ),
+        client=SimpleNamespace(models=FakeModels()),
+    )
+    models = ReasonModels()
+    config = ReasonConfig(
+        dataset=dataset,
+        annotations=annotations,
+        traces=3,
+        history_frames=3,
+        history_stride_s=0.5,
+        decision_every_s=0.5,
+    )
+    summary = reason(config, client=SimpleNamespace(models=models))
+    assert summary["failed"] == {} and summary["window"]["delta_indices"] == [
+        -10,
+        -5,
+        0,
+    ]
+    record = json.loads((annotations / "reasoning/episode_000001.json").read_text())
+    # Segments 0-9 and 10-30 at 10 fps, a point every 5 frames.
+    assert [p["frame"] for p in record["points"]] == [0, 5, 10, 15, 20, 25, 30]
+    point = next(p for p in record["points"] if p["frame"] == 15)
+    assert point["observed_frames"] == {"observation.images.front": [5, 10, 15]}
+    assert (
+        point["subtask_index"] == 1
+        and not point["boundary"]
+        and len(point["traces"]) == 3
+    )
+    texts, images = models.calls[0]
+    assert images == 3 and texts[-4:-1] == ["-1.0s", "-0.5s", "now"]
+    assert "Next subtask" in texts[-1]
+    calls = len(models.calls)
+    assert reason(config, client=SimpleNamespace(models=models))["requested"] == 0
+    assert len(models.calls) == calls  # finished points are not requested again
+
+    output = tmp_path / "annotated"
+    write(WriteConfig(dataset=dataset, annotations=annotations, output=output))
+    targets = ReasoningTargets(output)
+    assert targets.delta_indices == [-10, -5, 0]
+    assert (
+        len(targets.traces(1, 17)) == 3 and targets.chosen(1, 17).decision_frame == 15
+    )
+    assert targets.sample(1, 17).subtask == "place the bowl on the plate"
+
+    from lerobot.datasets import LeRobotDataset
+    from vla_tools.annotate.styles import register_reasoning_style
+
+    register_reasoning_style()
+    row = LeRobotDataset("local/tiny", root=output).hf_dataset[23 + 17]
+    persistent = row["language_persistent"]
+    assert sum(r["style"] == "reasoning" for r in persistent) == 7
+    assert sum(r["style"] == "memory" for r in persistent) == 7
+    assert targets.chosen(1, 17).reasoning in {r["content"] for r in persistent}
+
+
+def test_reason_frames_match_lerobot_decoding(dataset):
+    """The annotator's frames are the frames LeRobot loads for the policy."""
+    import io
+
+    from lerobot.datasets import LeRobotDataset
+    from PIL import Image
+    from vla_tools.annotate import media
+    from vla_tools.annotate.dataset import load
+
+    info = load(dataset)
+    span = info.episodes[1].videos["observation.images.front"]
+    frames = media.frames_at(span, info.fps, [0, 12, 30], height=48)
+    data = LeRobotDataset("local/tiny", root=dataset)
+    for index, jpeg in frames.items():
+        ours = np.asarray(Image.open(io.BytesIO(jpeg)), dtype=np.float32).mean()
+        theirs = data[23 + index]["observation.images.front"].numpy().mean() * 255
+        assert abs(ours - theirs) < 4, index

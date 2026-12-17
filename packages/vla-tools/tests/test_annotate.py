@@ -140,18 +140,21 @@ def test_estimate_scales_with_episodes_and_cameras():
         "sample_fps": 2,
         "models": ["gemini-3.8-flash"],
         "date": "2026-12-13",
+        "stages": ["segment"],
     }
     one = estimate(EstimateConfig(episodes=10, camera_count=1, **base))
     more = estimate(EstimateConfig(episodes=20, camera_count=2, **base))
-    assert one.frames_sent == 10 * 40
-    assert more.frames_sent == 4 * one.frames_sent
+    assert one.images["segment"] == 10 * 40
+    assert more.images["segment"] == 4 * one.images["segment"]
+    cost = one.by_model["gemini-3.8-flash"]["segment"]
     assert (
-        more.by_model["gemini-3.8-flash"]["standard_usd"]
-        > one.by_model["gemini-3.8-flash"]["standard_usd"]
+        more.by_model["gemini-3.8-flash"]["segment"]["standard_usd"]
+        > cost["standard_usd"]
     )
-    cost = one.by_model["gemini-3.8-flash"]
     assert cost["batch_usd"] == pytest.approx(cost["standard_usd"] / 2)
-    expected = (one.prompt_tokens * 0.75 + one.output_tokens * 3.75) / 1e6
+    expected = (
+        one.prompt_tokens["segment"] * 0.75 + one.output_tokens["segment"] * 3.75
+    ) / 1e6
     assert cost["standard_usd"] == pytest.approx(expected)
 
 
@@ -161,11 +164,25 @@ def test_estimate_calibrates_from_sample(tmp_path):
         "estimate": {"prompt_tokens": 1000, "output_tokens": 1200},
     }
     (tmp_path / "episode_000000.json").write_text(json.dumps(record))
+    point = {
+        "usage": {"prompt_tokens": 300, "output_tokens": 300},
+        "estimate": {"prompt_tokens": 100, "output_tokens": 100},
+    }
+    (tmp_path / "reasoning").mkdir()
+    (tmp_path / "reasoning" / "episode_000000.json").write_text(
+        json.dumps({"points": [point]})
+    )
     base = {"episodes": 1, "models": ["gemini-3.8-flash"]}
     plain = estimate(EstimateConfig(**base))
     calibrated = estimate(EstimateConfig(calibrate=tmp_path, **base))
-    assert calibrated.prompt_tokens == pytest.approx(2 * plain.prompt_tokens, abs=1)
-    assert calibrated.output_tokens == pytest.approx(plain.output_tokens / 2, abs=1)
+    assert calibrated.prompt_tokens["segment"] == pytest.approx(
+        2 * plain.prompt_tokens["segment"], abs=1
+    )
+    assert calibrated.output_tokens["segment"] == pytest.approx(
+        plain.output_tokens["segment"] / 2, abs=1
+    )
+    ratio = calibrated.prompt_tokens["reason"] / plain.prompt_tokens["reason"]
+    assert ratio == pytest.approx(3, rel=0.01)
 
 
 class Response:
@@ -198,36 +215,40 @@ def _client(responses):
     return SimpleNamespace(models=Models(responses))
 
 
-def _config():
-    from vla_tools.annotate import gemini
+SCHEMA = prompt.response_schema(3, 1, ["S1"])
 
-    return gemini.generation_config(
-        prompt.response_schema(3, 1, ["S1"]), 1.0, 7, "low", "low", 64
+
+def _backend(client, retries):
+    from vla_tools.annotate import backends
+
+    return backends.GeminiBackend(
+        backends.Settings("gemini-3.8-flash", max_output_tokens=64, retries=retries),
+        client,
     )
 
 
 def test_generate_retries_bad_json_with_new_seed_and_keeps_usage(monkeypatch):
-    from vla_tools.annotate import gemini
+    from vla_tools.annotate import backends
 
-    monkeypatch.setattr(gemini.time, "sleep", lambda _: None)
+    monkeypatch.setattr(backends.time, "sleep", lambda _: None)
     client = _client([Response("{bad"), Response('{"segments": []}')])
-    parsed, _, attempts = gemini.generate(client, "m", [], _config(), retries=2)
+    parsed, _, attempts = _backend(client, 2).generate([], SCHEMA, 7)
     assert parsed == {"segments": []} and len(attempts) == 2
     assert client.models.seeds[0] == 7 and client.models.seeds[1] != 7
 
 
 def test_generate_does_not_retry_truncation(monkeypatch):
-    from vla_tools.annotate import gemini
+    from vla_tools.annotate import backends
 
-    monkeypatch.setattr(gemini.time, "sleep", lambda _: None)
+    monkeypatch.setattr(backends.time, "sleep", lambda _: None)
     client = _client([Response("{cut", finish="MAX_TOKENS"), Response("{}")])
-    with pytest.raises(gemini.GenerationError) as error:
-        gemini.generate(client, "m", [], _config(), retries=3)
+    with pytest.raises(backends.GenerationError) as error:
+        _backend(client, 3).generate([], SCHEMA, 7)
     assert len(error.value.attempts) == 1 and error.value.raw == "{cut"
 
 
 def test_generate_retries_transport_errors(monkeypatch):
-    from vla_tools.annotate import gemini
+    from vla_tools.annotate import backends
 
     class TransportError(Exception):
         pass
@@ -235,13 +256,49 @@ def test_generate_retries_transport_errors(monkeypatch):
     class ReadTimeout(TransportError):
         pass
 
-    monkeypatch.setattr(gemini.time, "sleep", lambda _: None)
+    monkeypatch.setattr(backends.time, "sleep", lambda _: None)
     client = _client([ReadTimeout("slow"), Response("{}")])
-    assert gemini.generate(client, "m", [], _config(), retries=1)[0] == {}
-    with pytest.raises(gemini.GenerationError):
-        gemini.generate(
-            _client([ValueError("bad request")]), "m", [], _config(), retries=3
-        )
+    assert _backend(client, 1).generate([], SCHEMA, 7)[0] == {}
+    with pytest.raises(backends.GenerationError):
+        _backend(_client([ValueError("bad request")]), 3).generate([], SCHEMA, 7)
+
+
+def test_window_matches_lerobot_delta_indices():
+    from vla_tools.annotate.history import HistoryOptions, Window, decision_points
+
+    window = Window.from_options(
+        HistoryOptions(history_frames=4, history_stride_s=0.5), fps=10
+    )
+    assert window.delta_indices() == [-15, -10, -5, 0]
+    assert window.indices(7) == [
+        0,
+        0,
+        2,
+        7,
+    ]  # clamped to the first frame, as LeRobot pads
+    segments = [
+        {"start_frame": 0, "end_frame": 24},
+        {"start_frame": 25, "end_frame": 30},
+    ]
+    assert decision_points(segments, 10, 1.0) == [(0, 0), (10, 0), (20, 0), (25, 1)]
+    assert decision_points(segments, 10, 0) == [(0, 0), (25, 1)]
+
+
+def test_reason_estimate_counts_history_frames():
+    base = {
+        "episodes": 2,
+        "episode_seconds": 10,
+        "models": ["gemini-3.8-flash"],
+        "stages": ["reason"],
+    }
+    short = estimate(EstimateConfig(history_frames=1, **base))
+    long = estimate(EstimateConfig(history_frames=6, **base))
+    assert long.images["reason"] == 6 * short.images["reason"]
+    assert long.requests["reason"] == short.requests["reason"] == 2 * (10 + 2)
+    assert (
+        long.by_model["gemini-3.8-flash"]["reason"]["standard_usd"]
+        > short.by_model["gemini-3.8-flash"]["reason"]["standard_usd"]
+    )
 
 
 def test_request_size_counts_base64_and_prompt():
