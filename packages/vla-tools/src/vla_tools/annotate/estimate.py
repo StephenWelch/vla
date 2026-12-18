@@ -235,11 +235,16 @@ def estimate(config: EstimateConfig) -> Totals:
     on = dt.date.fromisoformat(config.date) if config.date else _today()
     scale: dict[str, dict] = {stage: {} for stage in config.stages}
     if config.calibrate:
-        if "segment" in scale and any(Path(config.calibrate).glob("episode_*.json")):
-            scale["segment"] = calibration(config.calibrate)
-        reasoning = Path(config.calibrate) / "reasoning"
-        if "reason" in scale and any(reasoning.glob("episode_*.json")):
-            scale["reason"] = calibration(reasoning)
+        stages = {
+            "segment": Path(config.calibrate),
+            "reason": Path(config.calibrate) / "reasoning",
+        }
+        for stage, directory in stages.items():
+            if stage in scale and any(directory.glob("episode_*.json")):
+                try:
+                    scale[stage] = calibration(directory)
+                except ValueError:  # e.g. imported records carry no usage
+                    pass
 
     fps = 10.0
     if config.dataset:

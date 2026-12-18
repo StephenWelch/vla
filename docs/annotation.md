@@ -115,6 +115,29 @@ Results go to `<annotations>/reasoning/episode_*.json`, one request per
 point. Reruns request only missing or failed points; the budget and dry-run
 behave as in stage 1.
 
+## Importing existing reasoning
+
+`vla-annotate-import` turns a dataset that already has per-frame reasoning
+into stage-1 records at no API cost. [Fitz135/libero_cot](https://huggingface.co/datasets/Fitz135/libero_cot)
+(Apache-2.0) covers the same 1,693 LIBERO episodes: its `reasoning` column holds
+PaliGemma/Gemma token ids for one `<think>` trace per gripper-phase step,
+ending in an imperative subtask or `finish`.
+
+```bash
+hf download Fitz135/libero_cot --repo-type dataset --local-dir $COT
+# tokenizer/tokenizer.model from github.com/google/gemma_pytorch
+vla-annotate-import --source $COT --dataset $DATA --annotations $DATA-annotations \
+  --tokenizer tokenizer.model --source-name Fitz135/libero_cot
+vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DATA-annotated --no-decision-points
+```
+
+A segment starts wherever the trace changes; its subtask is the trace's last
+sentence (`finish` becomes `--finish-text`) and the trace is its one reasoning
+row, style `source`. Subtask lists are taken from the traces, not from a
+subtask YAML. Episodes pair by index when task and length agree, otherwise by
+task, length and first action; an ambiguous match is left unmatched (`--match`). Existing records are kept unless
+`--overwrite`. `vla-annotate-reason` can add window-grounded traces on top.
+
 ## Dataset output
 
 `vla-annotate-write` uses LeRobot's staging, validator and

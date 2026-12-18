@@ -72,6 +72,10 @@ def _prepare(config: WriteConfig) -> Path:
     if config.in_place:
         if config.output:
             raise ValueError("Pass either --output or --in-place")
+        if config.task_suffix:
+            raise ValueError(
+                "--task-suffix rewrites every data file; write to --output instead of --in-place"
+            )
         return config.dataset
     if config.output is None:
         raise ValueError("Pass --output for a new dataset root, or --in-place")
@@ -339,6 +343,7 @@ def _rewrite_tasks(root: Path, records: dict[int, dict]) -> None:
             "Tasks already carry subtask suffixes; write from the original dataset"
         )
     index = {text: i for i, text in labels.items()}
+    next_id = max(labels, default=-1) + 1
     for path in sorted((root / "data").rglob("*.parquet")):
         table = pq.read_table(path)
         episodes = table.column("episode_index").to_pylist()
@@ -352,7 +357,10 @@ def _rewrite_tasks(root: Path, records: dict[int, dict]) -> None:
                 s for s in reversed(record["segments"]) if s["start_frame"] <= frame
             )
             text = labels[task_index[row]] + SUBTASK_SEPARATOR + segment["subtask"]
-            task_index[row] = index.setdefault(text, len(index))
+            if text not in index:
+                index[text] = next_id
+                next_id += 1
+            task_index[row] = index[text]
         column = table.schema.get_field_index("task_index")
         table = table.set_column(column, "task_index", pa.array(task_index, pa.int64()))
         temporary = path.with_suffix(".tmp")

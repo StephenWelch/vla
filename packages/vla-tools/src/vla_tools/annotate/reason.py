@@ -249,7 +249,9 @@ def annotate_points(
     if errors:
         # Keep finished points so a rerun only requests the failed ones.
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(record, indent=2, ensure_ascii=False))
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False))
+        temporary.replace(target)
         raise EpisodeFailure(
             f"{len(errors)} decision point(s) failed: {errors[:5]}", record
         )

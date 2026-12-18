@@ -62,7 +62,7 @@ vla-annotate --config configs/annotation/gemini-flash.yaml --dataset $DATA --ann
 vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DATA-annotated
 ```
 
-A vision-language model (Gemini, Claude or OpenAI) labels LeRobot v3 episodes with subtask segments from a per-task list and randomized reasoning traces, written to LeRobot's language columns. Install the provider SDK in a LeRobot 0.7.1 environment and set its API key. See [annotation](docs/annotation.md) for prompts, output format and cost estimates.
+A vision-language model (Gemini, Claude or OpenAI) labels LeRobot v3 episodes with subtask segments from a per-task list and randomized reasoning traces, written to LeRobot's language columns. Install the provider SDK in a LeRobot 0.7.1 environment and set its API key. `vla-annotate-import` reuses existing per-frame reasoning such as libero_cot instead. See [annotation](docs/annotation.md) for prompts, output format and cost estimates.
 
 ## Development
 
