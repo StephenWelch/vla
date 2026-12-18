@@ -23,7 +23,7 @@ from pathlib import Path
 
 from vla_tools.annotate import backends, media, pricing, prompt
 from vla_tools.annotate.dataset import Episode, load
-from vla_tools.annotate.estimate import THINKING_TOKENS, reason_tokens
+from vla_tools.annotate.estimate import reason_tokens, thinking_tokens
 from vla_tools.annotate.history import (
     HistoryOptions,
     Window,
@@ -48,6 +48,7 @@ class ReasonConfig(RequestOptions, HistoryOptions):
     episodes: list[int] | None = None
     limit: int | None = None
     temperature: float = 1.0
+    """Gemini sampling temperature; Claude and OpenAI reasoning models take none."""
     workers: int = 4
     retries: int = 4
     overwrite: bool = False
@@ -105,7 +106,9 @@ def _points(config: ReasonConfig, segments: dict, fps: float) -> list[tuple[int,
     return decision_points(segments["segments"], fps, config.decision_every_s)
 
 
-def annotate_points(config, backend, episode, fps, cameras, history_cameras) -> dict:
+def annotate_points(
+    config, backend, episode, fps, cameras, history_cameras, size=None
+) -> dict:
     stage1 = _segments(config, episode)
     subtasks = tuple(stage1["subtasks"])
     segments = stage1["segments"]
@@ -133,9 +136,9 @@ def annotate_points(config, backend, episode, fps, cameras, history_cameras) -> 
 
     points = _points(config, stage1, fps)
     family = pricing.lookup(config.model).family
-    thinking = THINKING_TOKENS.get(config.thinking_level, THINKING_TOKENS[None])
+    thinking = thinking_tokens(config.model, config.thinking_level)
     est_prompt, est_output = reason_tokens(
-        config, family, subtasks, cameras, history_cameras, window, thinking
+        config, family, subtasks, cameras, history_cameras, window, thinking, size=size
     )
     needed: dict[str, set[int]] = {c: set() for c in cameras}
     for frame, _ in points:
@@ -289,7 +292,7 @@ def _parse(response: dict, assigned: list[str], subtask_count: int) -> dict:
         {"style": str(t.get("style", "")), "text": str(t.get("text", "")).strip()}
         for t in response.get("traces") or []
         if isinstance(t, dict) and str(t.get("text", "")).strip()
-    ]
+    ][: len(assigned)]
     if not traces:
         return {"error": "no usable traces"}
     inferable = response.get("inferable")
@@ -307,6 +310,7 @@ def _parse(response: dict, assigned: list[str], subtask_count: int) -> dict:
 def run(config: ReasonConfig, client=None) -> dict:
     info = load(config.dataset)
     cameras, history_cameras = _cameras(config, info)
+    size = info.frame_size(cameras[0], config.height)
     window = Window.from_options(config, info.fps)
     indices = (
         list(dict.fromkeys(config.episodes)) if config.episodes is not None else None
@@ -340,7 +344,7 @@ def run(config: ReasonConfig, client=None) -> dict:
     counts = {e.index: remaining(e) for e in selected}
     pending = [e for e in selected if counts[e.index]][: config.limit]
     family = pricing.lookup(config.model).family
-    thinking = THINKING_TOKENS.get(config.thinking_level, THINKING_TOKENS[None])
+    thinking = thinking_tokens(config.model, config.thinking_level)
     estimates = {}
     for episode in pending:
         p, o = reason_tokens(
@@ -351,6 +355,7 @@ def run(config: ReasonConfig, client=None) -> dict:
             history_cameras,
             window,
             thinking,
+            size=size,
         )
         estimates[episode.index] = counts[episode.index] * pricing.request_cost(
             config.model, p, o
@@ -371,7 +376,7 @@ def run(config: ReasonConfig, client=None) -> dict:
         pending,
         estimates,
         lambda episode: annotate_points(
-            config, backend, episode, info.fps, cameras, history_cameras
+            config, backend, episode, info.fps, cameras, history_cameras, size
         ),
         _name,
         key=lambda episode: episode.index,

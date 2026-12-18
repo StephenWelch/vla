@@ -1,7 +1,8 @@
-# Gemini subtask and reasoning annotation
+# Subtask and reasoning annotation
 
 `vla_tools.annotate` labels LeRobot v3 episodes with subtask segments and
-randomized reasoning traces from a Gemini model, then writes them into the
+randomized reasoning traces from a vision-language model (Gemini, Claude or
+OpenAI GPT-6 Astra and its smaller siblings), then writes them into the
 dataset's native LeRobot 0.7 language columns. Stage 1 segments each episode
 from its whole video. Stage 2 writes several reasoning traces per decision
 point from only the frames the policy will see there. It reads any v3 dataset with
@@ -20,10 +21,44 @@ vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DAT
 ```
 
 `--dry-run` builds every clip and prompt and writes request previews without
-calling Gemini. Runs resume: finished episodes are skipped, and a failed
+calling the model. Runs resume: finished episodes are skipped, and a failed
 episode's billed usage and last response are kept in `failed_episode_*.json`
 for a rerun. A run refuses to start when its estimate exceeds
 `--max-cost-usd` (default $5) and stops submitting once measured spend reaches it.
+
+## Providers
+
+`--model` picks the provider; any model in `vla_tools/annotate/pricing.py`
+works for both stages. Prompts, frames, schemas, retries, budgets and output
+files are the same for every provider.
+
+| Provider | Models | SDK and key | Input | Notes |
+| --- | --- | --- | --- | --- |
+| Gemini | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, ... | `google-genai`, `GEMINI_API_KEY` | mp4 video or still frames | Only provider with `--mode video`; honours `--temperature` and seeds. |
+| Claude | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2` | `anthropic`, `ANTHROPIC_API_KEY` (or `ant auth login`) | still frames | JSON structured outputs; `--thinking-level` sets `output_config.effort`. |
+| OpenAI | `gpt-6.2-astra`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` | `openai`, `OPENAI_API_KEY` | still frames | Responses API with strict JSON schema, `store=False`; `--thinking-level` sets `reasoning.effort`, `--media-resolution low` sends `detail: low`. |
+
+`--thinking-level` accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`
+or `max`, and each provider runs its nearest supported level at or above it
+(Claude and Astra have no `minimal`, so it runs as `low`). Claude and the
+OpenAI reasoning models take no temperature or seed, so traces vary through
+the random style cards alone. Their strict schema modes drop numeric and
+item-count limits; the parsers check those after the response. A refusal is
+recorded as a failed request, not retried. Rate limits, timeouts and server
+errors (including Anthropic's 529 overloaded) are retried with backoff. Stage 1
+in frames mode fails an episode before sending if it needs more images than
+the model accepts per request (600 for Claude, 1,500 for OpenAI); lower
+`--sample-fps` for long episodes. Gemini 3.1 Pro has no `minimal` level and
+runs `low`.
+
+```bash
+uv pip install anthropic   # or: openai
+vla-annotate --config configs/annotation/claude-segment.yaml --dataset $DATA --annotations $DATA-annotations --limit 5
+vla-annotate-reason --config configs/annotation/astra-reason.yaml --dataset $DATA --annotations $DATA-annotations --limit 5
+```
+
+Stage 1 and stage 2 can use different providers. Stage 2's records keep the
+model that wrote them, and `vla-annotate-write` stores it in the summary.
 
 ## Subtask lists
 
@@ -59,7 +94,7 @@ dataset; all traces stay in the annotation JSON.
 
 `vla-annotate-reason` reads the stage-1 segments and visits decision points:
 each segment start plus every `--decision-every-s` (default 1 s) inside a
-segment. At each point Gemini receives exactly the policy's observation
+segment. At each point the model receives exactly the policy's observation
 window: `--history-frames` (default 6) frames `--history-stride-s` apart
 (default 1 s, as in MEM pre-training) from `--history-cameras`, and the
 current frame from the other `--cameras`. Frames are decoded at the timestamps
@@ -74,7 +109,7 @@ end by choosing that subtask, and whether the frames alone make it the clear
 next step (`inferable`: yes, partly or no, plus the subtask the frames
 suggest). The last two flag points where the window is too short, which is
 where long-term memory is needed. Instructions and style cards come first and
-stay fixed within an episode, so Gemini's implicit prefix caching can apply.
+stay fixed within an episode, so Gemini and OpenAI automatic prefix caching can apply (Claude requests set no cache breakpoint yet).
 
 Results go to `<annotations>/reasoning/episode_*.json`, one request per
 point. Reruns request only missing or failed points; the budget and dry-run
@@ -109,14 +144,23 @@ and symlinks `videos`; `--in-place` rewrites the source.
 
 ## Cost
 
-`vla-annotate-cost` counts media tokens from Google's per-frame rates (70
-tokens per video frame at low or medium resolution, 280 at high; 280 per still
-image at low), measures the real prompt text, and assumes output and thinking
+`vla-annotate-cost` prices every model in the table by default (`--models` to
+pick). It counts media tokens with each provider's rules: Gemini bills a fixed
+count per frame (70 per video frame at low or medium resolution, 280 at high;
+280 per still image at low), Claude bills `ceil(w/28) * ceil(h/28)` per image,
+and OpenAI GPT-6 models bill `ceil(w/32) * ceil(h/32) * 1.2` (fit within 512 px
+at `detail: low`). Pixel-billed sizes come from the dataset's `meta/info.json`
+after the `--height` resize, or `--aspect` without a dataset. Models without
+video input are priced in frames mode. It measures the real prompt text, and assumes output and thinking
 tokens (`--tokens-per-trace`, `--thinking-tokens`). After a small paid sample,
-`--calibrate` scales both to measured usage. Prices live in
+`--calibrate` scales both to measured usage, for the sampled model only; the
+report names which rows are calibrated. Prices live in
 `vla_tools/annotate/pricing.py` with effective dates; `--date` prices a future
-run. Gemini 3.8 and 3.6 Flash double on 2027-01-01. Check the
-[pricing page](https://ai.google.dev/gemini-api/docs/pricing) before a large run.
+run. Gemini 3.8 and 3.6 Flash double on 2027-01-01. Prices were checked on
+2026-12-18 against the [Gemini](https://ai.google.dev/gemini-api/docs/pricing),
+[Claude](https://platform.claude.com/docs/en/about-claude/pricing) and
+[OpenAI](https://developers.openai.com/api/docs/pricing) pricing pages; check
+them before a large run.
 
 Estimates for the 1,693-episode LeRobot LIBERO dataset (16.2 s mean, one
 camera, three subtasks, 4 fps video, two traces, low thinking), uncalibrated:
@@ -137,6 +181,24 @@ For the same dataset, with six 1 s history frames from one camera and four trace
 | Point every 2 s, minimal thinking | $55 | $28 |
 | Segment starts only, minimal thinking | $17 | $8 |
 
-Images are about two thirds of the input tokens. A second camera adds about 40%; `frames` mode roughly doubles to triples the
+Across providers, for stage 2 with the same window (256 x 256 LIBERO frames,
+one camera, four traces, `--thinking-level minimal`, standard rate, uncalibrated):
+
+| Model | Point every 1 s | Point every 2 s |
+| --- | --- | --- |
+| `claude-haiku-5-5` | $18 | $10 |
+| `gpt-6-luna` | $17 | $10 |
+| `gemini-3.5-flash-lite` | $50 | $28 |
+| `gemini-3.8-flash` | $100 | $55 |
+| `claude-sonnet-5-5` | $356 | $198 |
+| `gpt-6.2-sol` | $347 | $193 |
+| `claude-opus-5-5` | $712 | $395 |
+| `gpt-6.2-astra` | $1,390 | $772 |
+
+Claude and Astra have no minimal level, so these rows assume low effort (about
+512 thinking tokens per request), which is most of their output cost.
+Calibrate on a 5-episode sample before trusting any row.
+
+For Gemini, images are about two thirds of the input tokens. A second camera adds about 40%; `frames` mode roughly doubles to triples the
 total. `vla-annotate` sends standard requests; the batch column is for
 comparison.

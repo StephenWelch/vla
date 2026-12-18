@@ -18,7 +18,7 @@ from pathlib import Path
 
 from vla_tools.annotate import backends, media, pricing, prompt
 from vla_tools.annotate.dataset import Episode, load
-from vla_tools.annotate.estimate import THINKING_TOKENS, request_tokens
+from vla_tools.annotate.estimate import request_tokens, thinking_tokens
 from vla_tools.annotate.options import RequestOptions
 from vla_tools.annotate.segments import choose_traces, normalize
 from vla_tools.annotate.subtasks import SubtaskCatalog
@@ -40,6 +40,7 @@ class AnnotateConfig(RequestOptions):
     limit: int | None = None
     """Annotate at most this many of the selected episodes (for a sample)."""
     temperature: float = 1.0
+    """Gemini sampling temperature; Claude and OpenAI reasoning models take none."""
     workers: int = 4
     retries: int = 4
     overwrite: bool = False
@@ -117,10 +118,15 @@ class EpisodeFailure(RuntimeError):
 
 
 def _estimate(
-    config, episode: Episode, fps: float, cameras: list[str], subtasks
+    config,
+    episode: Episode,
+    fps: float,
+    cameras: list[str],
+    subtasks,
+    size: tuple[int, int] | None = None,
 ) -> tuple[int, int, int]:
     family = pricing.lookup(config.model).family
-    thinking = THINKING_TOKENS.get(config.thinking_level, THINKING_TOKENS[None])
+    thinking = thinking_tokens(config.model, config.thinking_level)
     return request_tokens(
         config,
         family,
@@ -130,6 +136,7 @@ def _estimate(
         cameras,
         60,
         thinking,
+        size,
     )
 
 
@@ -154,13 +161,23 @@ def settings(config) -> backends.Settings:
     )
 
 
-def annotate_episode(config, backend, episode, fps, cameras, catalog) -> dict:
+def annotate_episode(
+    config, backend, episode, fps, cameras, catalog, size=None
+) -> dict:
     subtasks, _, cards, text, schema = _request(config, episode, fps, cameras, catalog)
-    est_prompt, est_output, frames = _estimate(config, episode, fps, cameras, subtasks)
-    parts, size = _media(config, episode, cameras)
-    if media.request_bytes(size, text) > media.REQUEST_LIMIT_BYTES:
+    est_prompt, est_output, frames = _estimate(
+        config, episode, fps, cameras, subtasks, size
+    )
+    limit = pricing.lookup(config.model).max_images
+    if limit is not None and config.mode == "frames" and frames > limit:
         raise ValueError(
-            f"Episode {episode.index} media is {size / 1e6:.1f} MB before base64 encoding; "
+            f"Episode {episode.index} needs {frames} images; {config.model} takes at "
+            f"most {limit} per request. Lower --sample-fps or send fewer cameras"
+        )
+    parts, nbytes = _media(config, episode, cameras)
+    if media.request_bytes(nbytes, text) > media.REQUEST_LIMIT_BYTES:
+        raise ValueError(
+            f"Episode {episode.index} media is {nbytes / 1e6:.1f} MB before base64 encoding; "
             "lower --height or --sample-fps"
         )
     options = {k: getattr(config, k) for k in RequestOptions.__dataclass_fields__}
@@ -224,6 +241,12 @@ def run(config: AnnotateConfig, client=None) -> dict:
     unknown = sorted(set(cameras) - set(info.cameras))
     if unknown:
         raise KeyError(f"Unknown cameras {unknown}; dataset has {list(info.cameras)}")
+    model = pricing.lookup(config.model)
+    if config.mode == "video" and not model.video:
+        raise SystemExit(
+            f"{config.model} takes still frames, not video; pass --mode frames"
+        )
+    size = info.frame_size(cameras[0], config.height)
     indices = (
         list(dict.fromkeys(config.episodes)) if config.episodes is not None else None
     )
@@ -235,7 +258,9 @@ def run(config: AnnotateConfig, client=None) -> dict:
 
     estimates = {}
     for episode in pending:
-        p, o, _ = _estimate(config, episode, info.fps, cameras, catalog(episode.task))
+        p, o, _ = _estimate(
+            config, episode, info.fps, cameras, catalog(episode.task), size
+        )
         estimates[episode.index] = pricing.request_cost(config.model, p, o)
     estimate = sum(estimates.values())
     print(
@@ -255,7 +280,7 @@ def run(config: AnnotateConfig, client=None) -> dict:
         pending,
         estimates,
         lambda episode: annotate_episode(
-            config, backend, episode, info.fps, cameras, catalog
+            config, backend, episode, info.fps, cameras, catalog, size
         ),
         lambda episode: _path(config, episode).name,
         key=lambda episode: episode.index,

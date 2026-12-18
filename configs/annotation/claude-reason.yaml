@@ -1,0 +1,11 @@
+# vla-annotate-reason --config configs/annotation/claude-reason.yaml --dataset <root> --annotations <dir>
+# Keep the window equal to the policy's image_observation_delta_indices.
+model: claude-haiku-5-5
+height: 256
+traces: 4
+history_frames: 6
+history_stride_s: 1.0
+decision_every_s: 1.0
+thinking_level: low
+workers: 4
+max_cost_usd: 5

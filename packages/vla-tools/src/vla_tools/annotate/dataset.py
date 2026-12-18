@@ -35,6 +35,13 @@ class DatasetInfo:
     cameras: tuple[str, ...]
     episodes: tuple[Episode, ...]
     codebase_version: str
+    sizes: dict[str, tuple[int, int]] = field(default_factory=dict)
+    """Native (width, height) per camera, from ``meta/info.json``."""
+
+    def frame_size(self, camera: str, height: int) -> tuple[int, int] | None:
+        """(width, height) of ``camera`` frames after downscaling to ``height``."""
+        native = self.sizes.get(camera)
+        return scaled_size(native, height) if native else None
 
     @property
     def total_frames(self) -> int:
@@ -48,6 +55,26 @@ class DatasetInfo:
         if missing:
             raise KeyError(f"Episodes not in dataset: {missing}")
         return [by_index[index] for index in indices]
+
+
+def scaled_size(native: tuple[int, int], height: int) -> tuple[int, int]:
+    """Size after the annotator's resize to at most ``height`` pixels tall."""
+    width, tall = native
+    if tall <= height:
+        return width, tall
+    return max(1, round(width * height / tall)), height
+
+
+def _size(feature: dict) -> tuple[int, int] | None:
+    shape = feature.get("shape") or []
+    names = list(feature.get("names") or [])
+    if len(shape) < 2:
+        return None
+    if "height" in names and "width" in names:
+        return int(shape[names.index("width")]), int(shape[names.index("height")])
+    if len(shape) == 3 and shape[0] in (1, 3, 4):  # channels first
+        return int(shape[2]), int(shape[1])
+    return int(shape[1]), int(shape[0])
 
 
 def load(root: Path) -> DatasetInfo:
@@ -95,4 +122,11 @@ def load(root: Path) -> DatasetInfo:
                 )
             )
     episodes.sort(key=lambda episode: episode.index)
-    return DatasetInfo(root, float(info["fps"]), cameras, tuple(episodes), version)
+    sizes = {
+        camera: size
+        for camera in cameras
+        if (size := _size(info["features"][camera])) is not None
+    }
+    return DatasetInfo(
+        root, float(info["fps"]), cameras, tuple(episodes), version, sizes
+    )

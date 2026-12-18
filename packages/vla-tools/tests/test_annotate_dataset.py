@@ -327,3 +327,114 @@ def test_reason_frames_match_lerobot_decoding(dataset):
         ours = np.asarray(Image.open(io.BytesIO(jpeg)), dtype=np.float32).mean()
         theirs = data[23 + index]["observation.images.front"].numpy().mean() * 255
         assert abs(ours - theirs) < 4, index
+
+
+class FakeClaudeMessages:
+    """Fake Anthropic Messages API returning the FakeModels segments."""
+
+    def __init__(self):
+        self.requests = []
+
+    def create(self, **request):
+        self.requests.append(request)
+        gemini = FakeModels().generate_content(None, None, None)
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=gemini.text)],
+            stop_reason="end_turn",
+            usage=SimpleNamespace(
+                input_tokens=900,
+                output_tokens=120,
+                cache_read_input_tokens=100,
+                cache_creation_input_tokens=0,
+                output_tokens_details=SimpleNamespace(thinking_tokens=20),
+            ),
+        )
+
+
+class FakeResponses:
+    """Fake OpenAI Responses API for decision points."""
+
+    def __init__(self):
+        self.requests = []
+
+    def create(self, **request):
+        self.requests.append(request)
+        cards = request["text"]["format"]["schema"]["properties"]["traces"]["items"][
+            "properties"
+        ]["style"]["enum"]
+        body = {
+            "memory": "m",
+            "traces": [{"style": c, "text": f"trace {c}"} for c in cards[:2]],
+            "inferable": "partly",
+            "visible_subtask": 2,
+        }
+        return SimpleNamespace(
+            output_text=json.dumps(body),
+            output=[],
+            incomplete_details=None,
+            usage=SimpleNamespace(
+                input_tokens=400,
+                output_tokens=80,
+                input_tokens_details=SimpleNamespace(cached_tokens=0),
+                output_tokens_details=SimpleNamespace(reasoning_tokens=10),
+            ),
+        )
+
+
+def test_claude_segments_and_astra_reasoning(dataset, tmp_path):
+    from vla_tools.annotate.reason import ReasonConfig
+    from vla_tools.annotate.reason import run as reason
+
+    plans = tmp_path / "plans.yaml"
+    plans.write_text(PLANS)
+    annotations = tmp_path / "annotations"
+    base = {"dataset": dataset, "subtasks": str(plans), "annotations": annotations}
+    with pytest.raises(SystemExit, match="--mode frames"):
+        run(AnnotateConfig(model="claude-sonnet-5-5", mode="video", **base))
+    import dataclasses
+
+    from vla_tools.annotate import pricing
+
+    sonnet = pricing.MODELS["claude-sonnet-5-5"]
+    pricing.MODELS["claude-sonnet-5-5"] = dataclasses.replace(sonnet, max_images=5)
+    try:
+        refused = FakeClaudeMessages()
+        too_many = run(
+            AnnotateConfig(model="claude-sonnet-5-5", mode="frames", **base),
+            client=SimpleNamespace(messages=refused),
+        )
+    finally:
+        pricing.MODELS["claude-sonnet-5-5"] = sonnet
+    assert len(too_many["failed"]) == 2 and not refused.requests
+    assert "at most 5" in json.dumps(too_many["failed"])
+    for path in annotations.glob("failed_*.json"):
+        path.unlink()
+    messages = FakeClaudeMessages()
+    summary = run(
+        AnnotateConfig(model="claude-sonnet-5-5", mode="frames", **base),
+        client=SimpleNamespace(messages=messages),
+    )
+    assert summary["failed"] == {} and len(messages.requests) == 2
+    record = json.loads((annotations / "episode_000001.json").read_text())
+    assert record["model"] == "claude-sonnet-5-5" and len(record["segments"]) == 2
+    assert record["usage"]["prompt_tokens"] == 1000 and record["cost_usd"] > 0
+
+    responses = FakeResponses()
+    summary = reason(
+        ReasonConfig(
+            dataset=dataset, annotations=annotations, model="gpt-6.2-astra", traces=2
+        ),
+        client=SimpleNamespace(responses=responses),
+    )
+    assert summary["failed"] == {} and responses.requests
+    point = json.loads((annotations / "reasoning/episode_000000.json").read_text())[
+        "points"
+    ][0]
+    assert point["inferable"] == "partly" and len(point["traces"]) == 2
+    output = tmp_path / "annotated"
+    assert (
+        write(WriteConfig(dataset=dataset, annotations=annotations, output=output))[
+            "episodes_written"
+        ]
+        == 2
+    )

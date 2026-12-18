@@ -1,0 +1,10 @@
+# vla-annotate --config configs/annotation/claude-segment.yaml --dataset <root> --subtasks <plans> --annotations <dir>
+# Claude takes still frames, so stage 1 runs in frames mode.
+model: claude-sonnet-5-5
+mode: frames
+sample_fps: 2.0
+height: 256
+traces: 2
+thinking_level: low
+workers: 4
+max_cost_usd: 5

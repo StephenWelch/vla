@@ -62,7 +62,7 @@ vla-annotate --config configs/annotation/gemini-flash.yaml --dataset $DATA --ann
 vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DATA-annotated
 ```
 
-Gemini labels LeRobot v3 episodes with subtask segments from a per-task list and randomized reasoning traces, written to LeRobot's language columns. Install `google-genai` in a LeRobot 0.7.1 environment and set `GEMINI_API_KEY`. See [Gemini annotation](docs/gemini-annotation.md) for prompts, output format and cost estimates.
+A vision-language model (Gemini, Claude or OpenAI) labels LeRobot v3 episodes with subtask segments from a per-task list and randomized reasoning traces, written to LeRobot's language columns. Install the provider SDK in a LeRobot 0.7.1 environment and set its API key. See [annotation](docs/annotation.md) for prompts, output format and cost estimates.
 
 ## Development
 

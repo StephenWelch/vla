@@ -1,21 +1,30 @@
-"""Gemini prices and media token rules used by the cost estimator.
+"""Prices and media token rules for every supported annotator model.
 
-Prices are USD per million tokens on the paid Gemini Developer API tier. Thinking tokens bill as output. Image and video input bill at the
-text rate. Check the pricing pages below before a large run and edit
-``MODELS`` when a rate changes.
+Prices are USD per million tokens on each provider's standard paid API tier;
+batch is the provider's batch rate. Thinking and reasoning tokens bill as
+output. Image and video input bill at the text input rate. Check the pricing
+pages below before a large run and edit ``MODELS`` when a rate changes.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass
 
-PRICES_CHECKED = "2026-12-13"
+PRICES_CHECKED = "2026-12-18"
 PRICE_SOURCES = (
     "https://ai.google.dev/gemini-api/docs/pricing",
     "https://ai.google.dev/gemini-api/docs/generate-content/media-resolution",
     "https://ai.google.dev/gemini-api/docs/generate-content/video-understanding",
+    "https://platform.claude.com/docs/en/about-claude/pricing",
+    "https://platform.claude.com/docs/en/build-with-claude/vision",
+    "https://developers.openai.com/api/docs/pricing",
+    "https://developers.openai.com/api/docs/guides/images-vision",
 )
+
+EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+"""Thinking levels from least to most; each provider supports a subset."""
 
 
 @dataclass(frozen=True)
@@ -45,13 +54,40 @@ class Rate:
         return self.input, self.output
 
 
+GEMINI_EFFORTS = ("minimal", "low", "medium", "high")
+GEMINI_PRO_EFFORTS = ("low", "medium", "high")  # Gemini 3 Pro has no minimal
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")  # output_config.effort
+# GPT-6 Astra reasoning.effort per its model page; assumed for Sol, Terra and Luna.
+ASTRA_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
 @dataclass(frozen=True)
 class Model:
     id: str
-    family: str  # media token rules: "gemini-3" (Gemini 3.x and 4) or "gemini-2.5"
+    # Media token rules: "gemini-3" (Gemini 3.x and 4), "gemini-2.5", "claude"
+    # (28 px patches) or "openai" (32 px patches x 1.2).
+    family: str
     # (effective date, rate) in ascending order; the latest date <= today applies.
     schedule: tuple[tuple[str, Rate], ...]
     note: str = ""
+    provider: str = "gemini"  # "gemini", "anthropic" or "openai"
+    efforts: tuple[str, ...] = GEMINI_EFFORTS  # thinking levels this model accepts
+    video: bool = True  # accepts mp4 input (``--mode video``)
+    max_images: int | None = None  # images per request; None: byte limit only
+
+    def effort(self, level: str | None) -> str | None:
+        """The supported level nearest at or above ``level`` (None keeps the default)."""
+        if level is None:
+            return None
+        if level not in EFFORT_ORDER:
+            raise ValueError(
+                f"Unknown thinking level {level!r}; use one of {EFFORT_ORDER}"
+            )
+        start = EFFORT_ORDER.index(level)
+        for candidate in EFFORT_ORDER[start:]:
+            if candidate in self.efforts:
+                return candidate
+        return self.efforts[-1]
 
     def rate(self, on: dt.date | None = None) -> Rate:
         on = on or today()
@@ -62,6 +98,31 @@ class Model:
         if current is None:
             raise ValueError(f"No {self.id} price is effective on {on}")
         return current
+
+
+def _claude(*rows: tuple[str, Rate, str]) -> tuple[Model, ...]:
+    return tuple(
+        Model(
+            i,
+            "claude",
+            (("2000-01-01", r),),
+            n,
+            "anthropic",
+            CLAUDE_EFFORTS,
+            False,
+            600,
+        )
+        for i, r, n in rows
+    )
+
+
+def _astra(*rows: tuple[str, Rate, str]) -> tuple[Model, ...]:
+    return tuple(
+        Model(
+            i, "openai", (("2000-01-01", r),), n, "openai", ASTRA_EFFORTS, False, 1500
+        )
+        for i, r, n in rows
+    )
 
 
 _FLASH_INTRO = Rate(0.75, 3.75, 0.375, 1.875)
@@ -102,6 +163,7 @@ MODELS: dict[str, Model] = {
                     Rate(2.00, 12.00, 1.00, 6.00, 200_000, 4.00, 18.00, 2.00, 9.00),
                 ),
             ),
+            efforts=GEMINI_PRO_EFFORTS,
         ),
         Model(
             "gemini-4-argon",
@@ -124,6 +186,31 @@ MODELS: dict[str, Model] = {
             (("2000-01-01", Rate(1.50, 7.50, 0.75, 3.75)),),
             "Third-party price listing only; verify on the Google pricing page.",
         ),
+        *_claude(
+            ("claude-opus-5-5", Rate(4.00, 20.00, 2.00, 10.00), ""),
+            ("claude-sonnet-5-5", Rate(2.00, 10.00, 1.00, 5.00), ""),
+            (
+                "claude-haiku-5-5",
+                Rate(0.10, 0.50, 0.05, 0.25, 100_000, 0.50, 2.50, 0.25, 1.25),
+                "Prompts above 100K tokens bill at $0.50 / $2.50.",
+            ),
+            ("claude-fable-5-2", Rate(8.00, 40.00, 4.00, 20.00), ""),
+        ),
+        *_astra(
+            (
+                "gpt-6.2-astra",
+                Rate(8.00, 40.00, 4.00, 20.00, 272_000, 16.00, 60.00, 8.00, 30.00),
+                "Prompts above 272K tokens bill at 2x input and 1.5x output.",
+            ),
+            (
+                "gpt-6.3-astra",
+                Rate(8.00, 40.00, 4.00, 20.00, 272_000, 16.00, 60.00, 8.00, 30.00),
+                "Long-context rates assumed equal to 6.2 Astra.",
+            ),
+            ("gpt-6.2-sol", Rate(2.00, 10.00, 1.00, 5.00), ""),
+            ("gpt-6.1-terra", Rate(1.00, 5.00, 0.50, 2.50), ""),
+            ("gpt-6-luna", Rate(0.10, 0.50, 0.05, 0.25), ""),
+        ),
     )
 }
 
@@ -141,8 +228,56 @@ IMAGE_TOKENS = {
 FRAME_LABEL_TOKENS = 8
 
 
-def image_tokens(family: str, resolution: str) -> int:
-    return IMAGE_TOKENS[family][resolution]
+# Claude 4.7 and later: ceil(w/28) * ceil(h/28), downscaled to fit 2576 px and 4784 tokens.
+CLAUDE_PATCH, CLAUDE_MAX_EDGE, CLAUDE_MAX_TOKENS = 28, 2576, 4784
+# OpenAI patch models: ceil(w/32) * ceil(h/32) x 1.2. "low" fits 512 x 512; other
+# detail levels allow 2,500 patches.
+OPENAI_PATCH, OPENAI_MULTIPLIER, OPENAI_LOW_EDGE, OPENAI_MAX_PATCHES = (
+    32,
+    1.2,
+    512,
+    2500,
+)
+DEFAULT_ASPECT = 4 / 3
+
+
+def _patches(width: int, height: int, patch: int) -> int:
+    return math.ceil(width / patch) * math.ceil(height / patch)
+
+
+def _fit(
+    width: int, height: int, patch: int, budget: int, edge: int
+) -> tuple[int, int]:
+    """Largest aspect-preserving size (never larger) within an edge and patch budget."""
+    scale = min(1.0, edge / max(width, height))
+    w, h = max(1, int(width * scale)), max(1, int(height * scale))
+    while _patches(w, h, patch) > budget:
+        scale *= 0.99
+        w, h = max(1, int(width * scale)), max(1, int(height * scale))
+    return w, h
+
+
+def image_tokens(
+    family: str, resolution: str, size: tuple[int, int] | None = None
+) -> int:
+    """Input tokens for one still image of ``size`` (width, height) pixels.
+
+    Gemini bills a fixed count per media resolution, so ``size`` only matters for
+    Claude and OpenAI. Without a size, a 4:3 frame 256 pixels tall is assumed.
+    """
+    if family in IMAGE_TOKENS:
+        return IMAGE_TOKENS[family][resolution]
+    width, height = size or (round(256 * DEFAULT_ASPECT), 256)
+    if family == "claude":
+        w, h = _fit(width, height, CLAUDE_PATCH, CLAUDE_MAX_TOKENS, CLAUDE_MAX_EDGE)
+        return _patches(w, h, CLAUDE_PATCH)
+    if family == "openai":
+        if resolution == "low":
+            w, h = _fit(width, height, OPENAI_PATCH, 10**9, OPENAI_LOW_EDGE)
+        else:
+            w, h = _fit(width, height, OPENAI_PATCH, OPENAI_MAX_PATCHES, 10**9)
+        return math.ceil(_patches(w, h, OPENAI_PATCH) * OPENAI_MULTIPLIER)
+    raise ValueError(f"Unknown media family {family!r}")
 
 
 def today() -> dt.date:
@@ -157,11 +292,19 @@ def lookup(model_id: str) -> Model:
         raise KeyError(f"Unknown model {model_id!r}; known models: {known}") from None
 
 
-def media_tokens(family: str, mode: str, resolution: str, frames: int) -> int:
+def media_tokens(
+    family: str,
+    mode: str,
+    resolution: str,
+    frames: int,
+    size: tuple[int, int] | None = None,
+) -> int:
     if mode == "video":
+        if family not in VIDEO_FRAME_TOKENS:
+            raise ValueError(f"{family} models take still frames; use --mode frames")
         return frames * VIDEO_FRAME_TOKENS[family][resolution]
     if mode == "frames":
-        return frames * (image_tokens(family, resolution) + FRAME_LABEL_TOKENS)
+        return frames * (image_tokens(family, resolution, size) + FRAME_LABEL_TOKENS)
     raise ValueError(f"Unknown input mode {mode!r}")
 
 

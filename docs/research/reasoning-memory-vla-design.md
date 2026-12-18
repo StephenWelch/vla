@@ -1,6 +1,6 @@
 # Reasoning VLA with frame-history memory: design notes
 
-Status: draft, 2026-12-17. Nothing in this document is trained yet. The annotation side is implemented in `vla_tools.annotate` (see [Gemini annotation](../gemini-annotation.md)). Items marked **(guess)** are not checked by measurement. It builds on the [MEM-SmolVLA notes](mem-smolvla-design.md) and the [policy and critic design](policy-critic-vla-design.md).
+Status: draft, 2026-12-17. Nothing in this document is trained yet. The annotation side is implemented in `vla_tools.annotate` (see [annotation](../annotation.md)). Items marked **(guess)** are not checked by measurement. It builds on the [MEM-SmolVLA notes](mem-smolvla-design.md) and the [policy and critic design](policy-critic-vla-design.md).
 
 ## Goal
 
