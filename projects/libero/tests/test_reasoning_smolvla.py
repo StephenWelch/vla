@@ -439,3 +439,45 @@ def test_checkpoint_load_skips_the_base_weights(tiny, tmp_path, monkeypatch):
 def test_decoding_must_cover_the_training_block(tmp_path):
     with pytest.raises(ValueError, match="max_decode_tokens"):
         policy_config(tmp_path, max_decode_tokens=6)
+
+
+def test_training_runs_lerobot_env_evals(tmp_path):
+    import draccus
+    from lerobot.configs.train import TrainPipelineConfig
+    from vla_libero.train_reasoning import Config, native_args
+
+    (tmp_path / "episode_000000.json").write_text("{}")
+    base = {
+        "dataset_root": tmp_path,
+        "text_annotations": tmp_path,
+        "output": tmp_path / "out",
+    }
+    cfg = draccus.parse(TrainPipelineConfig, args=native_args(Config(**base)))
+    assert cfg.env.type == "libero" and cfg.env_eval_freq == 5000
+    assert cfg.env.task.split(",")[0] == "libero_spatial"
+    assert cfg.env.task_ids == [0, 4, 8] and cfg.env.observation_height == 256
+    assert cfg.eval.n_episodes == 4 and cfg.eval.batch_size == 2
+    assert cfg.env.task.split(",")[-1] == "libero_90"
+    off = native_args(Config(**base, rollout_eval_freq=0))
+    assert not any(arg.startswith("--env.") for arg in off)
+    with pytest.raises(ValueError, match="Eval budgets"):
+        native_args(Config(**base, eval_episodes=0))
+
+
+def test_eval_hygiene_resets_the_policy_and_keeps_results():
+    from vla_libero.train_reasoning import install_eval_hygiene
+
+    class Policy:
+        resets = 0
+
+        def reset(self):
+            self.resets += 1
+
+    trainer = type("T", (), {})()
+    trainer.eval_policy_all = lambda envs, policy, n_episodes: {"overall": n_episodes}
+    install_eval_hygiene(trainer)
+    policy = Policy()
+    assert trainer.eval_policy_all(envs={}, policy=policy, n_episodes=3) == {
+        "overall": 3
+    }
+    assert policy.resets == 1

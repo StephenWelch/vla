@@ -48,7 +48,7 @@ vla-ocbench-pipeline --config configs/ocbench/stack-act.yaml
 python -m ocbench_mjwarp.training.compare --config configs/ocbench/act-clean-actions-320-amp.yaml --dataset outputs/stack/datasets/all --output outputs/comparison --training-root outputs/comparison/training
 vla-libero-train --config configs/libero/libero-drawer-act.yaml
 vla-libero-eval-validation --experiment <run>.experiment.json
-vla-libero-train-reasoning --config configs/libero/reasoning-smolvla-text.yaml  # 32-layer SmolVLA that writes reasoning and a subtask
+vla-libero-train-reasoning --config configs/libero/reasoning-smolvla-text.yaml  # 32-layer SmolVLA that writes reasoning and a subtask; periodic LIBERO sim evals
 ```
 
 Typed defaults are overridden by YAML, then explicit CLI flags. Repeat `--config` to layer local recipes. Pipeline/comparison settings embed the shared `training` configuration; standalone training uses those fields directly. Native LeRobot overrides are a mapping, for example `overrides: {policy.chunk_size: 25, policy.n_action_steps: 25}`.

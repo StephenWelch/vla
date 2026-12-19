@@ -166,7 +166,7 @@ def test_command(config, checkpoint):
     ]
 
 
-def configure_libero(config):
+def configure_libero_paths(assets: Path, cache: Path) -> None:
     """Keep LIBERO's configuration in the workspace and reuse existing assets."""
     import yaml
 
@@ -175,26 +175,30 @@ def configure_libero(config):
         raise RuntimeError(
             f"Install lerobot[libero]=={LEROBOT_VERSION} in the Linux training environment"
         )
-    if not config.assets.is_dir():
-        raise FileNotFoundError(f"Missing LIBERO assets: {config.assets}")
+    if not assets.is_dir():
+        raise FileNotFoundError(f"Missing LIBERO assets: {assets}")
     package = Path(spec.origin).parent / "libero"
     # hf-libero resolves meshes from package/assets, ignoring YAML's asset path.
     package_assets = package / "assets"
     if not package_assets.exists():
-        package_assets.symlink_to(config.assets.resolve(), target_is_directory=True)
-    directory = config.cache.resolve() / "libero-config"
+        package_assets.symlink_to(assets.resolve(), target_is_directory=True)
+    directory = cache.resolve() / "libero-config"
     directory.mkdir(parents=True, exist_ok=True)
     paths = {
         "benchmark_root": package,
         "bddl_files": package / "bddl_files",
         "init_states": package / "init_files",
-        "datasets": config.cache.resolve(),
-        "assets": config.assets.resolve(),
+        "datasets": cache.resolve(),
+        "assets": assets.resolve(),
     }
     (directory / "config.yaml").write_text(
         yaml.safe_dump({k: str(v) for k, v in paths.items()})
     )
     os.environ["LIBERO_CONFIG_PATH"] = str(directory)
+
+
+def configure_libero(config):
+    configure_libero_paths(config.assets, config.cache)
     from libero.libero import benchmark
 
     task = benchmark.get_benchmark_dict()[config.suite](task_order_index=0).get_task(

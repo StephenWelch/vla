@@ -1,5 +1,15 @@
 """Train the reasoning SmolVLA on LIBERO through native LeRobot; defaults < YAML < CLI.
 
+`steps`, `save_freq` and `rollout_eval_freq` count micro-batches, as LeRobot does, so
+one optimizer update is `gradient_accumulation` steps.
+
+Every `rollout_eval_freq` steps LeRobot's own env evaluation (`env_eval_freq` with
+`lerobot_eval.eval_policy_all`) runs the policy in the LIBERO simulator, from the
+benchmark's fixed start states, on `eval_suites` x `eval_task_ids`, and logs success
+to W&B under `eval/`, overall and per suite. The four trained suites test unseen start
+states of seen tasks; `libero_90` tests tasks absent from training. A resumed run keeps
+its saved eval settings.
+
 Two recipes share this entry point:
 - actions only (`text: false`): 32 VLM layers and frame history, stock SmolVLA losses;
 - reasoning (`text: true`): adds the text block, read from `text_annotations`
@@ -26,6 +36,7 @@ class Config:
     dataset_repo_id: str = "local/libero"
     output: Path = Path("outputs/reasoning-smolvla")
     cache: Path = Path("outputs/libero-cache")
+    assets: Path = Path("outputs/libero/libero-assets")
     text: bool = True
     text_annotations: Path | None = None
     knowledge_insulation: bool = True
@@ -40,6 +51,16 @@ class Config:
     lr: float = 1e-4
     warmup_steps: int = 1000
     save_freq: int = 5000
+    # Periodic simulator evaluation through LeRobot (0 disables it).
+    rollout_eval_freq: int = 5000
+    eval_suites: str = "libero_spatial,libero_object,libero_goal,libero_10,libero_90"
+    eval_task_ids: list[int] | None = field(default_factory=lambda: [0, 4, 8])
+    """Task ids evaluated in every suite; None evaluates every task."""
+    eval_episodes: int = 4
+    """Episodes per task, each from its own benchmark start state."""
+    eval_envs: int = 2
+    """Parallel simulator processes per task."""
+    eval_max_episode_steps: int | None = None
     seed: int = 1000
     device: str = "cuda"
     mixed_precision: str = "bf16"
@@ -60,6 +81,8 @@ def native_args(config: Config) -> list[str]:
             "text: true needs stage-1 records (episode_*.json) in "
             f"text_annotations={config.text_annotations}"
         )
+    if config.rollout_eval_freq < 0 or min(config.eval_episodes, config.eval_envs) < 1:
+        raise ValueError("Eval budgets must be positive (rollout_eval_freq 0 disables)")
     values = {
         "policy.type": "reasoning_smolvla",
         "policy.device": config.device,
@@ -86,7 +109,24 @@ def native_args(config: Config) -> list[str]:
         "trackio.enable": False,
         "accelerator.mixed_precision": config.mixed_precision,
         "accelerator.gradient_accumulation.steps": config.gradient_accumulation,
+        "env_eval_freq": config.rollout_eval_freq,
     }
+    if config.rollout_eval_freq > 0:
+        values.update(
+            {
+                "env.type": "libero",
+                "env.task": config.eval_suites,
+                "env.task_ids": config.eval_task_ids,
+                "env.control_mode": "relative",
+                "env.observation_height": 256,
+                "env.observation_width": 256,
+                "env.max_parallel_tasks": 1,
+                "eval.n_episodes": config.eval_episodes,
+                "eval.batch_size": min(config.eval_envs, config.eval_episodes),
+                "eval.use_async_envs": config.eval_envs > 1,
+                "eval.max_episode_steps": config.eval_max_episode_steps,
+            }
+        )
     if config.text_annotations is not None:
         values["policy.text_annotations"] = str(config.text_annotations.resolve())
     values.update(config.overrides)
@@ -95,6 +135,53 @@ def native_args(config: Config) -> list[str]:
         for key, value in values.items()
         if value is not None
     ]
+
+
+def saved_train_config(config: Config) -> dict:
+    return json.loads(
+        (
+            config.output / "checkpoints/last/pretrained_model/train_config.json"
+        ).read_text()
+    )
+
+
+def preflight_libero(suite: str) -> None:
+    """Build, reset and step one LIBERO env so rendering or asset faults surface now,
+    not at the first eval hours into the run."""
+    from lerobot.envs import close_envs, make_env
+    from lerobot.envs.configs import LiberoEnvConfig
+
+    envs = make_env(
+        LiberoEnvConfig(
+            task=suite, task_ids=[0], observation_height=256, observation_width=256
+        ),
+        n_envs=1,
+    )
+    try:
+        env = next(iter(next(iter(envs.values())).values()))
+        env.reset(seed=0)
+        env.step(env.action_space.sample())
+    finally:
+        close_envs(envs)
+
+
+def install_eval_hygiene(trainer) -> None:
+    """Free cached GPU memory around each eval and drop the rollout's frame history."""
+    import torch
+
+    evaluate = trainer.eval_policy_all
+
+    def wrapped(*args, policy, **kwargs):
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        try:
+            return evaluate(*args, policy=policy, **kwargs)
+        finally:
+            policy.reset()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    trainer.eval_policy_all = wrapped
 
 
 def resume_args(config: Config) -> list[str]:
@@ -119,6 +206,20 @@ def main(argv=None):
     require_lerobot("reasoning SmolVLA training")
     # Set HF_HOME before anything imports huggingface_hub, which reads it once.
     os.environ.update(runtime_environment(config.cache / "hf"))
+    # On resume LeRobot reads the saved config, so its env decides whether evals run.
+    env = (
+        saved_train_config(config).get("env")
+        if config.resume
+        else ({"task": config.eval_suites} if config.rollout_eval_freq > 0 else None)
+    )
+    if env:
+        if sys.platform != "linux":
+            raise RuntimeError("LIBERO rollouts need Linux (WSL or Docker)")
+        os.environ.setdefault("MUJOCO_GL", "egl")
+        from vla_libero.train import configure_libero_paths
+
+        configure_libero_paths(config.assets, config.cache)
+        preflight_libero(env["task"].split(",")[0].strip())
     import vla_libero.reasoning_smolvla  # noqa: F401  registers the policy type
 
     root = config.dataset_root.resolve()
@@ -156,6 +257,8 @@ def main(argv=None):
         raise FileExistsError(f"Choose a fresh experiment record: {record_path}")
     write_json(record_path, record)
     from lerobot.scripts import lerobot_train
+
+    install_eval_hygiene(lerobot_train)
 
     get_tracker = install_native_logging(
         lerobot_train, {"wandb": asdict(config.wandb)}, record
