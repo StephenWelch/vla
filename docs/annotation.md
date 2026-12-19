@@ -131,9 +131,14 @@ vla-annotate-import --source $COT --dataset $DATA --annotations $DATA-annotation
 vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DATA-annotated --no-decision-points
 ```
 
-A segment starts wherever the trace changes; its subtask is the trace's last
-sentence (`finish` becomes `--finish-text`) and the trace is its one reasoning
-row, style `source`. Subtask lists are taken from the traces, not from a
+Each trace's subtask is its last sentence (`finish` becomes `--finish-text`).
+libero_cot rewords its trace at nearly every frame, so the importer smooths
+them into phases: consecutive subtasks with the same verb class (pick, place,
+move, open, ...) and overlapping objects join one segment, and segments shorter
+than `--min-seconds` (1 s) join their closer neighbour, except a final
+`finish`. A segment's subtask is its most frequent wording and its reasoning is
+up to `--traces` (4) of its most frequent traces, style `source`.
+`--no-smooth` starts a segment at every change of trace text instead. Subtask lists are taken from the traces, not from a
 subtask YAML. Episodes pair by index when task and length agree, otherwise by
 task, length and first action; an ambiguous match is left unmatched (`--match`). Existing records are kept unless
 `--overwrite`. `vla-annotate-reason` can add window-grounded traces on top.

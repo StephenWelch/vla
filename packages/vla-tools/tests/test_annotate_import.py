@@ -11,8 +11,10 @@ from vla_tools.annotate.import_cot import (
     _decode_runs,
     _values,
     parse_trace,
+    phase_key,
     run,
     segments_from,
+    smooth_segments,
 )
 
 # Decoded from Fitz135/libero_cot episode 0 (shortened).
@@ -61,6 +63,50 @@ def test_segments_start_at_every_trace_change():
         (2, 7, 8),
     ]
     assert segments[0].reasoning == [{"style": "source", "text": parse_trace(FIRST)[0]}]
+
+
+def _t(subtask, note="x"):
+    return f"<think>Note {note}. {subtask}.</think>"
+
+
+def test_smoothing_merges_reworded_and_spurious_frames_into_phases():
+    traces = (
+        [_t("Pick up the white mug", "a")] * 12
+        + [_t("Grasp the white mug", "b")] * 8
+        + [_t("Place the mug on the plate", "stray")]  # one misaligned frame
+        + [_t("Grasp the white mug", "b")] * 5
+        + [_t("Place the white mug on the left plate", "c")] * 15
+        + [_t("Set the mug on the plate", "d")] * 3
+        + ["<think>Done. finish</think>"] * 4
+    )
+    subtasks, segments = smooth_segments(traces, "finish", min_frames=10)
+    assert [(s.subtask, s.start_frame, s.end_frame) for s in segments] == [
+        ("Grasp the white mug", 0, 25),
+        ("Place the white mug on the left plate", 26, 43),
+        ("finish", 44, 47),  # a final finish is kept even when short
+    ]
+    assert subtasks == [s.subtask for s in segments]
+    assert segments[0].reasoning == [{"style": "source", "text": "Note b."}]
+
+
+def test_absorbed_short_runs_do_not_relabel_their_neighbour():
+    traces = (
+        [_t("Move to the black bowl")] * 6
+        + [_t("Approach the black bowl")] * 6
+        + [_t("Reach the black bowl")] * 6
+        + [_t("Open the drawer")] * 7
+        + [_t("Place the bowl on the plate")] * 12
+    )
+    _, segments = smooth_segments(traces, "finish", min_frames=10)
+    assert [(s.subtask, s.start_frame, s.end_frame) for s in segments] == [
+        ("Move to the black bowl", 0, 24),
+        ("Place the bowl on the plate", 25, 36),
+    ]
+
+
+def test_phase_key_groups_verb_synonyms():
+    assert phase_key("Grasp the white mug") == phase_key("Pick up the white mug")
+    assert phase_key("Place the bowl")[0] != phase_key("Pick up the bowl")[0]
 
 
 def test_token_id_columns_decode_once_per_run():
@@ -205,6 +251,20 @@ def test_import_matches_by_content_when_indices_differ(dataset, tmp_path):
     record = json.loads((annotations / "episode_000001.json").read_text())
     assert record["options"]["source_episode"] == 0
     assert record["length"] == 31
+
+
+@pytest.mark.dataset
+def test_load_reads_tasks_from_data_when_metadata_has_none(dataset, tmp_path):
+    import shutil
+
+    from vla_tools.annotate.dataset import load
+
+    copy = tmp_path / "copy"
+    shutil.copytree(dataset, copy, symlinks=True)
+    for path in (copy / "meta/episodes").rglob("*.parquet"):
+        table = pq.read_table(path)
+        pq.write_table(table.drop_columns(["tasks"]), path)
+    assert [e.task for e in load(copy).episodes] == [t for t, _ in TASKS]
 
 
 @pytest.mark.dataset
