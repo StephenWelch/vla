@@ -31,6 +31,7 @@ class Config:
     knowledge_insulation: bool = True
     history_frames: int = 6
     history_stride: int = 10
+    flow_samples: int = 4
     init_from: str = "lerobot/smolvla_base"
     steps: int = 60_000
     batch_size: int = 8
@@ -68,6 +69,7 @@ def native_args(config: Config) -> list[str]:
         "policy.knowledge_insulation": config.text and config.knowledge_insulation,
         "policy.history_frames": config.history_frames,
         "policy.history_stride": config.history_stride,
+        "policy.flow_samples": config.flow_samples,
         "policy.optimizer_lr": config.lr,
         "policy.scheduler_warmup_steps": config.warmup_steps,
         "policy.scheduler_decay_steps": config.steps,

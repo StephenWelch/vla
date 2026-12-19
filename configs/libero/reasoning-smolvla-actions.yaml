@@ -7,6 +7,8 @@ text: false
 knowledge_insulation: false
 history_frames: 6
 history_stride: 10
+# Expert samples per VLM pass (same in both runs so they compare fairly).
+flow_samples: 4
 steps: 30000
 batch_size: 8
 gradient_accumulation: 4

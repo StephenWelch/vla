@@ -8,6 +8,8 @@ text_annotations: ${oc.env:LIBERO_CACHE,outputs/libero/cache}/datasets/a1aaacb7f
 knowledge_insulation: true
 history_frames: 6
 history_stride: 10
+# Expert samples per VLM pass (same in both runs so they compare fairly).
+flow_samples: 4
 steps: 30000
 batch_size: 8
 gradient_accumulation: 4

@@ -183,6 +183,26 @@ class InsulatedSmolVLMWithExpert(SmolVLMWithExpertModel):
         return self.get_vlm_model().text_model.norm(hidden), cache
 
 
+def tile_suffix(att_2d: Tensor, positions: Tensor, n_prefix: int, k: int):
+    """Repeat the suffix block of a [prefix; suffix] mask K times, block-diagonally.
+
+    Each copy sees the prefix exactly as the single suffix did, and itself, but no other
+    copy, and reuses the same positions. The prefix rows never see any suffix copy.
+    """
+    batch, total, _ = att_2d.shape
+    n = total - n_prefix
+    mask = att_2d.new_zeros(batch, n_prefix + k * n, n_prefix + k * n)
+    mask[:, :n_prefix, :n_prefix] = att_2d[:, :n_prefix, :n_prefix]
+    for j in range(k):
+        rows = slice(n_prefix + j * n, n_prefix + (j + 1) * n)
+        mask[:, rows, :n_prefix] = att_2d[:, n_prefix:, :n_prefix]
+        mask[:, rows, rows] = att_2d[:, n_prefix:, n_prefix:]
+    positions = torch.cat(
+        [positions[:, :n_prefix], positions[:, n_prefix:].repeat(1, k)], dim=1
+    )
+    return mask, positions
+
+
 def expert_source_layer(index: int) -> int:
     """Base (16-layer) expert layer that initialises 32-layer expert layer `index`.
 
@@ -245,13 +265,23 @@ class ReasoningFlowMatching(VLAFlowMatching):
         noise=None,
         time=None,
     ):
-        """Per-element flow losses and, with text, the text block's final hidden states."""
+        """Per-element flow losses and, with text, the text block's final hidden states.
+
+        With `flow_samples` K > 1 the chunk is noised K times and all copies run in one
+        pass over a single prefix; the returned losses are averaged over the copies.
+        `noise` and `time` may then carry a leading K-sample axis: (B, K, ...) / (B, K).
+        """
+        batch = actions.shape[0]
+        k = self.config.flow_samples
         if noise is None:
-            noise = self.sample_noise(actions.shape, actions.device)
+            noise = self.sample_flow_noise(batch, k, actions.shape[1:], actions.device)
         if time is None:
-            time = self.sample_time(actions.shape[0], actions.device)
+            time = self.sample_flow_time(batch, k, actions.device)
+        noise = noise.reshape(batch * k, *actions.shape[1:])
+        time = time.reshape(batch * k)
+        repeated = actions.repeat_interleave(k, dim=0) if k > 1 else actions
         x_t, u_t, _ = make_flow_matching_inputs(
-            actions, noise, time, convention=FlowConvention.NOISE_AT_ONE
+            repeated, noise, time, convention=FlowConvention.NOISE_AT_ONE
         )
         prefix_embs, prefix_pad, prefix_att = self.embed_prefix(
             images, img_masks, lang_tokens, lang_masks, state=state
@@ -264,15 +294,20 @@ class ReasoningFlowMatching(VLAFlowMatching):
             prefix_att = torch.cat(
                 [prefix_att, torch.ones_like(text_mask, dtype=prefix_att.dtype)], dim=1
             )
-        self._state = state
+        self._state = state.repeat_interleave(k, dim=0) if k > 1 else state
         try:
             suffix_embs, suffix_pad, suffix_att = self.embed_suffix(x_t, time)
         finally:
             self._state = None
-        pad_masks = torch.cat([prefix_pad, suffix_pad], dim=1)
-        att_masks = torch.cat([prefix_att, suffix_att.to(prefix_att.dtype)], dim=1)
+        pad_masks = torch.cat([prefix_pad, suffix_pad[::k]], dim=1)
+        att_masks = torch.cat([prefix_att, suffix_att[::k].to(prefix_att.dtype)], dim=1)
         att_2d = make_att_2d_masks(pad_masks, att_masks)
         position_ids = torch.cumsum(pad_masks, dim=1) - 1
+        if k > 1:
+            suffix_embs = suffix_embs.reshape(batch, -1, suffix_embs.shape[-1])
+            att_2d, position_ids = tile_suffix(
+                att_2d, position_ids, prefix_embs.shape[1], k
+            )
         (prefix_out, suffix_out), _ = self.vlm_with_expert.forward(
             attention_mask=att_2d,
             position_ids=position_ids,
@@ -280,10 +315,31 @@ class ReasoningFlowMatching(VLAFlowMatching):
             inputs_embeds=[prefix_embs, suffix_embs],
             use_cache=False,
         )
-        suffix_out = suffix_out[:, -self.config.chunk_size :].to(torch.float32)
+        chunk = self.config.chunk_size
+        suffix_out = suffix_out.reshape(batch * k, -1, suffix_out.shape[-1])
+        suffix_out = suffix_out[:, -chunk:].to(torch.float32)
         losses = F.mse_loss(u_t, self.action_out_proj(suffix_out), reduction="none")
+        losses = losses.reshape(batch, k, *losses.shape[1:]).mean(dim=1)
         text_hidden = prefix_out[:, -n_text:] if n_text else None
         return losses, text_hidden
+
+    def sample_flow_time(self, batch: int, k: int, device) -> Tensor:
+        """(B, K) flow times from SmolVLA's Beta(1.5, 1), stratified over the K samples."""
+        if k == 1:
+            return self.sample_time(batch, device)[:, None]
+        strata = torch.arange(k, device=device, dtype=torch.float32)
+        u = (strata + torch.rand(batch, k, device=device)) / k
+        u = torch.gather(u, 1, torch.rand(batch, k, device=device).argsort(dim=1))
+        # Inverse CDF of Beta(1.5, 1): F(x) = x ** 1.5.
+        return u.pow(2.0 / 3.0) * 0.999 + 0.001
+
+    def sample_flow_noise(self, batch: int, k: int, shape, device) -> Tensor:
+        """(B, K, ...) noise; with even K, the second half negates the first."""
+        if k == 1:
+            return self.sample_noise((batch, *shape), device)[:, None]
+        half = (k + 1) // 2
+        noise = self.sample_noise((batch, half, *shape), device)
+        return torch.cat([noise, -noise[:, : k - half]], dim=1)
 
     def text_logits(self, hidden: Tensor) -> Tensor:
         lm_head = self.vlm_with_expert.vlm.lm_head
@@ -404,6 +460,17 @@ def load_base_weights(policy: nn.Module, repo_id: str) -> dict:
 class ReasoningSmolVLAPolicy(SmolVLAPolicy):
     config_class = ReasoningSmolVLAConfig
     name = "reasoning_smolvla"
+    _from_checkpoint = False
+
+    @classmethod
+    def from_pretrained(cls, *args, **kwargs):
+        # The checkpoint holds every weight: skip the `init_from` base download and copy.
+        previous = ReasoningSmolVLAPolicy._from_checkpoint
+        ReasoningSmolVLAPolicy._from_checkpoint = True
+        try:
+            return super().from_pretrained(*args, **kwargs)
+        finally:
+            ReasoningSmolVLAPolicy._from_checkpoint = previous
 
     def __init__(self, config: ReasoningSmolVLAConfig, **kwargs):
         from lerobot.policies.pretrained import PreTrainedPolicy
@@ -413,7 +480,7 @@ class ReasoningSmolVLAPolicy(SmolVLAPolicy):
         self.config = config
         self.init_rtc_processor()
         self.model = ReasoningFlowMatching(config, rtc_processor=self.rtc_processor)
-        if config.init_from:
+        if config.init_from and not ReasoningSmolVLAPolicy._from_checkpoint:
             report = load_base_weights(self, config.init_from)
             LOGGER.info(
                 "Loaded %d tensors from %s; skipped %d: %s",
@@ -548,7 +615,12 @@ class ReasoningSmolVLAPolicy(SmolVLAPolicy):
             )
         ids = mask = target = part = None
         if text:
-            ids, mask, target, part = self._text_batch(batch, state.device)
+            # Built on the CPU, so which parts are present is known without a device sync.
+            ids, mask, target, part = self._text_batch(batch, "cpu")
+            present = {code: bool((part == code).any()) for code in (1, 2)}
+            ids, mask, target, part = (
+                t.to(state.device, non_blocking=True) for t in (ids, mask, target, part)
+            )
         losses, hidden = self.model.forward(
             images,
             img_masks,
@@ -573,30 +645,33 @@ class ReasoningSmolVLAPolicy(SmolVLAPolicy):
             1
         )
         flow = per_sample.mean()
-        logs = {"flow_loss": flow.item()}
+        logs = {"flow_loss": flow.detach()}
         total = flow
         if text:
             logits = self.model.text_logits(hidden)
             ce = F.cross_entropy(
                 logits.transpose(1, 2), target, ignore_index=-100, reduction="none"
             )
-            weight = torch.zeros_like(ce)
-            weight[part == 1] = self.config.reasoning_weight
-            weight[part == 2] = self.config.subtask_weight
-            if weight.sum() > 0:
-                text_loss = (ce * weight).sum() / weight.sum()
+            # Masked sums rather than boolean indexing, which would sync the device.
+            weight = torch.where(part == 1, self.config.reasoning_weight, 0.0)
+            weight = torch.where(part == 2, self.config.subtask_weight, weight)
+            if present[1] or present[2]:
+                text_loss = (ce * weight).sum() / weight.sum().clamp_min(1e-8)
                 total = total + text_loss
-                logs["text_loss"] = text_loss.item()
+                logs["text_loss"] = text_loss.detach()
             for name, code in (("reasoning", 1), ("subtask", 2)):
-                chosen = part == code
-                if chosen.any():
-                    logs[f"{name}_ce"] = ce[chosen].mean().item()
-            subtask = part == 2
-            if subtask.any():
-                correct = (logits.argmax(-1) == target) | ~subtask
-                rows = subtask.any(dim=1)
-                logs["subtask_exact"] = correct.all(dim=1)[rows].float().mean().item()
-        logs["loss"] = total.item()
+                if present[code]:
+                    chosen = (part == code).float()
+                    logs[f"{name}_ce"] = (ce.detach() * chosen).sum() / chosen.sum()
+            if present[2]:
+                subtask = part == 2
+                correct = ((logits.argmax(-1) == target) | ~subtask).all(dim=1)
+                rows = subtask.any(dim=1).float()
+                logs["subtask_exact"] = (correct.float() * rows).sum() / rows.sum()
+        logs["loss"] = total.detach()
+        # One device sync for every logged value instead of one per value.
+        values = torch.stack([v.float() for v in logs.values()]).tolist()
+        logs = dict(zip(logs, values, strict=True))
         if reduction == "none":
             return per_sample, logs
         return total, logs

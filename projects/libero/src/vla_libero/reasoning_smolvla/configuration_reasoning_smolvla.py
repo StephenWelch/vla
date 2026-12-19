@@ -34,7 +34,7 @@ class ReasoningSmolVLAConfig(SmolVLAConfig):
     """Share of samples whose reasoning is dropped (the subtask is kept)."""
     subtask_dropout: float = 0.1
     """Share of samples with no text at all, so the policy also acts without it."""
-    max_decode_tokens: int = 160
+    max_decode_tokens: int = 192
 
     # Detach the VLM keys and values the action expert reads (pi0.5-style insulation),
     # so the flow loss trains only the expert and the text loss trains the VLM.
@@ -42,6 +42,9 @@ class ReasoningSmolVLAConfig(SmolVLAConfig):
     # The expert also gets the state directly, since insulation cuts the state token's
     # gradient. Zero-initialised, so the base expert's behaviour is unchanged at step 0.
     state_to_expert: bool = True
+    # Action-expert samples per VLM pass: K noisy copies of the chunk share one prefix
+    # (block-diagonal attention), with stratified flow times and antithetic noise.
+    flow_samples: int = 1
     sdpa: bool = True
     # Keep the VLM in float32 so AdamW updates are exact; run with bf16 autocast.
     vlm_float32: bool = True
@@ -50,6 +53,13 @@ class ReasoningSmolVLAConfig(SmolVLAConfig):
         super().__post_init__()
         if self.history_frames < 0 or self.history_stride < 1:
             raise ValueError("history_frames must be >= 0 and history_stride >= 1")
+        if self.text and self.max_decode_tokens < self.max_text_tokens:
+            raise ValueError(
+                "max_decode_tokens must cover max_text_tokens, or decoding can stop "
+                "before the subtask line"
+            )
+        if self.flow_samples < 1:
+            raise ValueError("flow_samples must be >= 1")
 
     @property
     def observation_delta_indices(self) -> list:

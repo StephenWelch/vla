@@ -123,7 +123,7 @@ def policy_config(tmp_path, **overrides):
         "history_stride": 1,
         "resize_imgs_with_padding": (32, 32),
         "max_text_tokens": 24,
-        "max_decode_tokens": 6,
+        "max_decode_tokens": 24,
         "init_from": None,
         "text_annotations": str(tmp_path),
         "device": "cpu",
@@ -198,9 +198,15 @@ def test_text_targets_and_encoding(tmp_path):
     assert parse("Reasoning: x y\nSubtask: Pick it") == ("x y", "Pick it")
 
 
-def test_insulation_splits_the_gradients(tiny, tmp_path):
+@pytest.mark.parametrize("samples", [1, 3])
+def test_insulation_splits_the_gradients(tiny, tmp_path, samples):
     policy = modeling.ReasoningSmolVLAPolicy(
-        policy_config(tmp_path, reasoning_dropout=0.0, subtask_dropout=0.0)
+        policy_config(
+            tmp_path,
+            reasoning_dropout=0.0,
+            subtask_dropout=0.0,
+            flow_samples=samples,
+        )
     )
     policy.train()
     data = batch()
@@ -240,6 +246,62 @@ def test_insulation_splits_the_gradients(tiny, tmp_path):
     ).backward()
     vlm, expert = grads()
     assert vlm > 0 and expert == 0  # text loss stops at the VLM
+
+
+def model_inputs(policy, data):
+    images, masks = policy.prepare_images(data)
+    ids, mask, _, _ = policy._text_batch(data, "cpu")
+    return (
+        images,
+        masks,
+        data["observation.language.tokens"],
+        data["observation.language.attention_mask"],
+        policy.prepare_state(data),
+        modeling.pad_vector(data["action"], policy.config.max_action_dim),
+    ), {"text_ids": ids, "text_mask": mask}
+
+
+@pytest.mark.parametrize("insulate", [True, False])
+def test_flow_samples_match_separate_passes(tiny, tmp_path, insulate):
+    torch.manual_seed(0)
+    config = policy_config(
+        tmp_path,
+        reasoning_dropout=0.0,
+        subtask_dropout=0.0,
+        knowledge_insulation=insulate,
+        flow_samples=3,
+    )
+    policy = modeling.ReasoningSmolVLAPolicy(config).eval()
+    with torch.no_grad():
+        nn = torch.nn
+        nn.init.normal_(policy.model.state_to_expert.weight, std=0.1)
+    data = batch()
+    args, text = model_inputs(policy, data)
+    actions = args[-1]
+    noise = torch.randn(2, 3, *actions.shape[1:])
+    time = torch.rand(2, 3) * 0.9 + 0.05
+    with torch.no_grad():
+        joint, hidden = policy.model.forward(*args, **text, noise=noise, time=time)
+        policy.model.config.flow_samples = 1
+        single = []
+        for j in range(3):
+            losses, alone = policy.model.forward(
+                *args, **text, noise=noise[:, j], time=time[:, j]
+            )
+            single.append(losses)
+    torch.testing.assert_close(joint, torch.stack(single).mean(0), rtol=1e-4, atol=1e-5)
+    torch.testing.assert_close(hidden, alone, rtol=1e-4, atol=1e-5)
+
+
+def test_flow_sample_draws_are_stratified_and_antithetic(tiny, tmp_path):
+    policy = modeling.ReasoningSmolVLAPolicy(policy_config(tmp_path))
+    time = policy.model.sample_flow_time(500, 4, "cpu")
+    assert time.shape == (500, 4) and (time > 0).all() and (time <= 1).all()
+    strata = ((time - 0.001) / 0.999).pow(1.5).mul(4).floor().sort(dim=1).values
+    assert (strata == torch.arange(4.0)).all()
+    noise = policy.model.sample_flow_noise(3, 4, (5, 2), "cpu")
+    assert noise.shape == (3, 4, 5, 2)
+    torch.testing.assert_close(noise[:, 2:], -noise[:, :2])
 
 
 def test_policy_forward_and_acting(tiny, tmp_path):
@@ -347,3 +409,33 @@ def test_base_weights_fill_the_deeper_expert(tiny, tmp_path, monkeypatch):
     assert not (
         state["model.vlm_with_expert.lm_expert.layers.1.mlp.up_proj.weight"] == 7
     ).all()
+
+
+def test_checkpoint_load_skips_the_base_weights(tiny, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        modeling,
+        "load_base_weights",
+        lambda policy, repo: (
+            calls.append(repo)
+            or {
+                "copied": 0,
+                "skipped": [],
+            }
+        ),
+    )
+    policy = modeling.ReasoningSmolVLAPolicy(
+        policy_config(tmp_path, init_from="local/base")
+    )
+    assert calls == ["local/base"]
+    policy.save_pretrained(tmp_path / "checkpoint")
+    loaded = modeling.ReasoningSmolVLAPolicy.from_pretrained(tmp_path / "checkpoint")
+    assert calls == ["local/base"] and loaded.config.init_from == "local/base"
+    torch.testing.assert_close(
+        loaded.model.state_to_expert.weight, policy.model.state_to_expert.weight
+    )
+
+
+def test_decoding_must_cover_the_training_block(tmp_path):
+    with pytest.raises(ValueError, match="max_decode_tokens"):
+        policy_config(tmp_path, max_decode_tokens=6)
