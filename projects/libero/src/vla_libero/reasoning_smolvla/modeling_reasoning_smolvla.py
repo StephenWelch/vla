@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import random
+import time
 from collections import deque
 from pathlib import Path
 
@@ -432,7 +433,7 @@ class ReasoningFlowMatching(VLAFlowMatching):
     def sample_actions(
         self, images, img_masks, lang_tokens, lang_masks, state, noise=None, **kwargs
     ):
-        if not self.config.text:
+        if not self.config.text or not self.config.eval_text:
             self._state = state
             try:
                 return super().sample_actions(
@@ -455,11 +456,21 @@ class ReasoningFlowMatching(VLAFlowMatching):
         prefix_embs, prefix_pad, prefix_att = self.embed_prefix(
             images, img_masks, lang_tokens, lang_masks, state=state
         )
+        start = time.perf_counter()
         cache, context, ids = self.generate_text(prefix_embs, prefix_pad, prefix_att)
-        self.last_text = [
-            parse(self.tokenizer.decode(row[row != self.end_id].tolist()))
-            for row in ids
-        ]
+        rows = [row[row != self.end_id].tolist() for row in ids]  # syncs the device
+        decode_s = (time.perf_counter() - start) / len(rows)
+        self.last_text = []
+        for row in rows:
+            reasoning, subtask = parse(self.tokenizer.decode(row))
+            self.last_text.append(
+                {
+                    "subtask": subtask,
+                    "reasoning": reasoning,
+                    "tokens": len(row),
+                    "decode_s": decode_s,
+                }
+            )
         self._state = state
         try:
             return euler_integrate(
@@ -550,10 +561,13 @@ class ReasoningSmolVLAPolicy(SmolVLAPolicy):
         ):
             self.targets = TextTargets.load(config.text_annotations)
         self._rng = random.Random(0)
+        self.text_trace: list[dict] | None = None
+        """A list while sim_eval runs an eval: the text decoded for each env."""
         self.reset()
 
     def reset(self):
         super().reset()
+        self._step = 0
         span = self.config.history_frames * self.config.history_stride + 1
         self._history = {key: deque(maxlen=span) for key in self.config.image_features}
 
@@ -609,9 +623,19 @@ class ReasoningSmolVLAPolicy(SmolVLAPolicy):
 
     @torch.no_grad()
     def select_action(self, batch, *, noise=None, **kwargs):
-        return super().select_action(
+        step = self._step
+        self._step += 1
+        action = super().select_action(
             self._with_history(batch, store=True), noise=noise, **kwargs
         )
+        text = getattr(self.model, "last_text", None)
+        self.model.last_text = None
+        if text is not None and self.text_trace is not None:
+            # One row per env for every decoded chunk, while sim_eval collects them.
+            self.text_trace += [
+                {"env": env, "step": step, **row} for env, row in enumerate(text)
+            ]
+        return action
 
     @torch.no_grad()
     def predict_action_chunk(self, batch, *, noise=None, **kwargs):
