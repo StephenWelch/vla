@@ -2,8 +2,12 @@
 
 Under WSL a game that takes VRAM does not make training fail: Windows oversubscribes
 the card, spills training into shared memory and the run crawls or takes WSL down.
-`GpuWatcher` polls device memory from a background thread and flags a preemption when
-memory used outside this process grows past `foreign_gb` above its warmup baseline.
+The driver then keeps reporting the card as full rather than counting the newcomer,
+so the main signal is the spill itself: `GpuWatcher.step_time` flags a preemption when
+training steps run `slow_factor` times slower than their recent median for
+`slow_steps` steps in a row. Where the driver does count other processes (native
+Linux), a background poll also flags memory used outside this process growing past
+`foreign_gb` above its warmup baseline.
 `install_preemption` makes LeRobot's loop save a full checkpoint at the next
 optimizer-update boundary and exit with `PREEMPTED`; `vla_libero.supervise` waits for
 the GPU and resumes. A CUDA out-of-memory error in a training step skips that
@@ -11,9 +15,11 @@ micro-batch and exits the same way with `OUT_OF_MEMORY`. SIGINT/SIGTERM also sav
 first, then exit with `STOPPED`, which the supervisor does not resume.
 """
 
+import collections
 import logging
 import shutil
 import signal
+import statistics
 import subprocess
 import threading
 import time
@@ -77,6 +83,10 @@ class GpuWatcher:
         own=own_memory,
         clock=time.monotonic,
         patience=3,
+        slow_factor=2.5,
+        slow_steps=5,
+        reference_steps=200,
+        min_reference=50,
     ):
         self.limit = foreign_gb * GIB
         self.interval = interval_s
@@ -90,6 +100,11 @@ class GpuWatcher:
         self.patience = patience
         self.over = 0
         self.paused = False
+        self.slow_factor = slow_factor
+        self.slow_steps = slow_steps
+        self.min_reference = min_reference
+        self.times = collections.deque(maxlen=reference_steps)
+        self.slow = 0
         self.event = threading.Event()
         self._stop = threading.Event()
 
@@ -119,12 +134,27 @@ class GpuWatcher:
             LOGGER.warning("Checkpointing and exiting: %s", reason)
             self.event.set()
 
+    def step_time(self, seconds: float) -> None:
+        """Record one training step; fire on a run of steps far slower than usual."""
+        if len(self.times) >= self.min_reference:
+            median = statistics.median(self.times)
+            if seconds > self.slow_factor * median:
+                self.slow += 1
+                if self.slow >= self.slow_steps:
+                    self.trigger(
+                        f"{self.slow} steps in a row {seconds / median:.1f}x slower than "
+                        "usual: GPU memory is likely spilling to shared memory"
+                    )
+                return  # Keep slow steps out of the reference.
+        self.slow = 0
+        self.times.append(seconds)
+
     def pause(self) -> None:
         self.paused = True
 
     def resume(self, settle_s: float = 60.0) -> None:
         """Unpause; re-baseline (max) while non-PyTorch memory from the pause settles."""
-        self.over = 0
+        self.over = self.slow = 0
         self.warm_until = self.clock() + settle_s
         self.paused = False
 
@@ -174,12 +204,18 @@ def install_preemption(trainer, watcher: GpuWatcher, accumulation: int) -> None:
             raise Preempted(watcher.reason, watcher.code)
 
     def guarded_update(train_tracker, policy, batch, optimizer, *args, **kwargs):
+        start = time.perf_counter()
         try:
-            return update_policy(
+            result = update_policy(
                 train_tracker, policy, batch, optimizer, *args, **kwargs
             )
         except torch.cuda.OutOfMemoryError:
             pass
+        else:
+            # update_policy reads the loss back, so its wall time includes the GPU work.
+            if not watcher.paused:
+                watcher.step_time(time.perf_counter() - start)
+            return result
         # Outside the handler, so the failed step's frames (and activations) are freed.
         # Skip the micro-batch: drop its partial gradients but keep the LR schedule in
         # step; the update at the boundary uses the micro-batches that fit.

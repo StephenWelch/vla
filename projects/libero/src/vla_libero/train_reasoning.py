@@ -63,7 +63,8 @@ class Config:
     keep_every: int = 20000
     """Besides the latest two, keep checkpoints whose step is a multiple of this."""
     # Checkpoint and exit (code 75) when other processes take this much more GPU memory
-    # than at start (0 disables), or 76 on a CUDA OOM; vla-libero-train-supervised resumes.
+    # than at start (0 disables), or when steps slow 2.5x (WSL spill), or 76 on a CUDA
+    # OOM; vla-libero-train-supervised resumes.
     preempt_foreign_gb: float = 3.0
     gpu_memory_source: str = "torch"
     """How to read device memory: "torch" (cudaMemGetInfo) or "nvidia-smi"."""

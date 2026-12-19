@@ -739,3 +739,19 @@ def test_heldout_check_reads_the_dataset_tasks(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match=r"libero_90\[0\]"):
         check_heldout(tmp_path)
+
+
+def test_gpu_watcher_fires_on_a_run_of_slow_steps():
+    from vla_libero.preemption import GpuWatcher
+
+    watcher = GpuWatcher(0, slow_steps=3, min_reference=10)
+    for i in range(30):
+        watcher.step_time(1.0 + (0.3 if i % 8 == 7 else 0))  # optimizer steps vary
+    watcher.step_time(5.0)
+    watcher.step_time(5.0)
+    watcher.step_time(1.0)  # one stall (e.g. a checkpoint flush) resets
+    watcher.step_time(5.0)
+    watcher.step_time(5.0)
+    assert not watcher.event.is_set()
+    watcher.step_time(5.3)
+    assert watcher.event.is_set() and "5.3x slower" in watcher.reason
