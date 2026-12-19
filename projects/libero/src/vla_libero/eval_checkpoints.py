@@ -17,6 +17,7 @@ from pathlib import Path
 
 from vla_tools.config import parse_args
 from vla_tools.policy import runtime_environment
+from vla_tools.tracking import write_json
 
 from vla_libero import sim_eval
 
@@ -29,9 +30,10 @@ class Config:
     """Checkpoint steps to evaluate; empty evaluates every one without results."""
     text: bool = True
     """False acts without the text block (the text ablation; label `<preset>-notext`)."""
-    envs: int = 2
-    """Parallel simulator processes per task."""
+    envs: int = 3
+    """Parallel simulator processes per task (3 suits the 3-episode checkpoint preset)."""
     timeout_s: int = 900
+    """A job still running then is stopped and marked, and not retried."""
     log_only: bool = False
     dry_run: bool = False
 
@@ -78,10 +80,11 @@ def main(argv=None):
         for directory in sorted((run / "eval").glob("*/step_*")):
             summary = directory / "summary.json"
             if summary.is_file() and not json.loads(summary.read_text())["logged"]:
-                print(
-                    directory,
-                    "logged" if sim_eval.log(run, directory) else "not logged",
-                )
+                try:
+                    result = "logged" if sim_eval.log(run, directory) else "not logged"
+                except Exception as error:  # noqa: BLE001  Try the others too.
+                    result = f"failed: {error!r}"
+                print(directory, result)
         return
     record = json.loads(run.with_name(run.name + ".experiment.json").read_text())
     paths = record["config"]
@@ -93,9 +96,10 @@ def main(argv=None):
         configure_libero_paths(Path(paths["assets"]), Path(paths["cache"]))
     for step, model in checkpoints(run).items():
         output = run / "eval" / label / f"step_{step:06d}"
-        if (config.steps and step not in config.steps) or (
-            output / "summary.json"
-        ).is_file():
+        done = any(
+            (output / name).is_file() for name in ("summary.json", "timeout.json")
+        )
+        if (config.steps and step not in config.steps) or done:
             continue
         args = command(config, model, output)
         print(" ".join(map(str, args)), flush=True)
@@ -109,7 +113,12 @@ def main(argv=None):
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
-            print(f"step {step}: stopped after {config.timeout_s} s", flush=True)
+            write_json(output / "timeout.json", {"timeout_s": config.timeout_s})
+            print(
+                f"step {step}: stopped after {config.timeout_s} s; delete "
+                f"{output / 'timeout.json'} to retry",
+                flush=True,
+            )
             continue
         if code:
             print(f"step {step}: lerobot-eval failed ({code})", flush=True)

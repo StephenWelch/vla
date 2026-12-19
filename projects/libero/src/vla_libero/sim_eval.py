@@ -20,6 +20,18 @@ from vla_tools.tracking import write_json
 LEROBOT_VERSION = "0.7.1"
 VIDEOS_PER_TASK = 2
 SEEN_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
+# LeRobot's per-suite episode limits (TASK_SUITE_MAX_STEPS). A preset's worst case, every
+# episode running to its limit, stays under STEP_BUDGET: about 70% of a 15-minute job at
+# an assumed 70 env steps/s, leaving room for loading. Measure `eval_ep_s` and retune.
+MAX_STEPS = {
+    "libero_spatial": 280,
+    "libero_object": 280,
+    "libero_goal": 300,
+    "libero_10": 520,
+    "libero_90": 400,
+}
+STEP_BUDGET = 45_000
+IMAGE_SIZE = 256
 
 # libero_90 tasks (hf-libero 0.1.6 order) by what they hold out from the four trained
 # suites. 20 and 44 repeat libero_goal 7's instruction and 77 repeats libero_10 5's, in
@@ -43,6 +55,12 @@ class Preset:
     episodes: int
     """Episodes per task; episode i starts from benchmark init state i, seed + i."""
 
+    @property
+    def worst_case_steps(self) -> int:
+        return sum(
+            MAX_STEPS[suite] * len(ids) * self.episodes for _, suite, ids in self.groups
+        )
+
 
 def heldout(ids) -> tuple:
     """libero_90 groups for `ids`, one per held-out split they fall in."""
@@ -53,8 +71,16 @@ def heldout(ids) -> tuple:
     )
 
 
+def _shards(name, suite, ids, episodes, group):
+    """Consecutive tasks per preset, as many as STEP_BUDGET allows."""
+    size = max(1, STEP_BUDGET // (MAX_STEPS[suite] * episodes))
+    chunks = [ids[i : i + size] for i in range(0, len(ids), size)]
+    return {
+        f"{name}-{k}": Preset(group(chunk), episodes) for k, chunk in enumerate(chunks)
+    }
+
+
 def _presets() -> dict[str, Preset]:
-    # Each preset fits a 15-minute job at roughly 4.5 s per episode.
     presets = {
         "probe": Preset(
             tuple(("seen", s, (0, 4, 8)) for s in SEEN_SUITES)
@@ -63,18 +89,20 @@ def _presets() -> dict[str, Preset]:
         ),
         "checkpoint": Preset(
             tuple(("seen", s, tuple(range(10))) for s in SEEN_SUITES)
-            + heldout((0, 8, 28, 55, 18, 33, 46, 65, 20, 77)),
-            episodes=4,
+            + heldout((0, 18, 20)),
+            episodes=3,
         ),
     }
-    # The published protocol (50 init states per task), in 15-minute shards.
+    # The published protocol (50 init states per task) and every held-out task, in shards.
     for suite in SEEN_SUITES:
-        for k, ids in enumerate(((0, 1, 2, 3), (4, 5, 6), (7, 8, 9))):
-            presets[f"benchmark-{suite}-{k}"] = Preset((("seen", suite, ids),), 50)
-    for k in range(5):
-        presets[f"benchmark-heldout-{k}"] = Preset(
-            heldout(range(18 * k, 18 * k + 18)), 10
+        presets |= _shards(
+            f"benchmark-{suite}",
+            suite,
+            tuple(range(10)),
+            50,
+            lambda ids, suite=suite: (("seen", suite, ids),),
         )
+    presets |= _shards("benchmark-heldout", "libero_90", tuple(range(90)), 10, heldout)
     return presets
 
 
@@ -141,11 +169,17 @@ def make_env(stock, cfg, n_envs=1, use_async_envs=False):
         return stock(cfg, n_envs, use_async_envs)
     from lerobot.envs import close_envs
 
+    # The preset fixes what training sees, whatever the CLI defaults are.
+    spec = PRESETS[name]
+    n_envs = min(n_envs, spec.episodes)
+    sizes = {"observation_height": IMAGE_SIZE, "observation_width": IMAGE_SIZE}
     envs = {}
     try:
-        for split, suite, ids in PRESETS[name].groups:
+        for split, suite, ids in spec.groups:
             built = stock(
-                replace(cfg, task=suite, task_ids=list(ids)), n_envs, use_async_envs
+                replace(cfg, task=suite, task_ids=list(ids), **sizes),
+                n_envs,
+                use_async_envs,
             )
             envs[f"{split}/{suite}"] = built[suite]
     except BaseException:
@@ -170,6 +204,8 @@ def eval_policy_all(stock, *args, policy, **kwargs):
     import torch
 
     name = _state["preset"]
+    if name is None and getattr(policy.config, "type", None) != "reasoning_smolvla":
+        return stock(*args, policy=policy, **kwargs)  # other policies: LeRobot's eval
     if name is not None:
         kwargs["n_episodes"] = PRESETS[name].episodes
     kwargs["max_episodes_rendered"] = min(
@@ -208,7 +244,10 @@ def eval_policy_all(stock, *args, policy, **kwargs):
         "peak_gpu_gb": torch.cuda.max_memory_allocated() / 1e9 if cuda else 0.0,
         "text": trace,
     }
-    record(info, kwargs.get("videos_dir"), policy)
+    try:
+        record(info, kwargs.get("videos_dir"), policy)
+    except Exception as error:  # noqa: BLE001  Never stop a training run over bookkeeping.
+        print(f"sim_eval: recording the eval failed: {error!r}", flush=True)
     return info
 
 
@@ -339,7 +378,9 @@ def first_episode_text(text) -> list[dict]:
 
 
 def _write_jsonl(path: Path, rows) -> None:
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text("".join(json.dumps(row, default=str) + "\n" for row in rows))
+    temporary.replace(path)
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -405,10 +446,7 @@ def record(info, videos, policy) -> None:
     _write_jsonl(directory / "episodes.jsonl", rows)
     _write_jsonl(directory / "text.jsonl", info["vla"]["text"])
     write_json(directory / "summary.json", summary)
-    try:
-        log(run, directory)
-    except Exception as error:  # noqa: BLE001  Results are on disk; replay with --log-only.
-        print(f"W&B logging of {directory} failed: {error!r}", flush=True)
+    log(run, directory)
 
 
 # ---------------------------------------------------------------- W&B
@@ -426,7 +464,7 @@ def log(run: Path, directory: Path) -> bool:
     in shared mode while a shared-mode training runs, by resuming once it has stopped,
     and not yet if it runs without shared mode (replay later with `--log-only`).
     """
-    from vla_tools.tracking import wandb_payload
+    from vla_tools.tracking import credentials, wandb_payload
 
     summary = json.loads((directory / "summary.json").read_text())
     name, step = summary["label"], summary["step"]
@@ -467,6 +505,7 @@ def log(run: Path, directory: Path) -> bool:
             # `live` implies shared mode: the training was started with it.
             mode="shared" if live else state["mode"],
             settings=wandb.Settings(
+                api_key=credentials() if state["mode"] == "online" else None,
                 x_primary=not live,
                 x_label=f"eval-{name}",
                 x_update_finish_state=not live,

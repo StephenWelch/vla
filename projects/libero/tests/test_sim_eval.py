@@ -25,10 +25,10 @@ def test_heldout_splits_partition_libero_90():
 
 def test_presets_fit_the_budget_and_cover_the_benchmark():
     assert episodes(PRESETS["probe"]) == 68
-    assert episodes(PRESETS["checkpoint"]) == 200
+    assert episodes(PRESETS["checkpoint"]) == 129
     seen, held = set(), set()
     for name, preset in PRESETS.items():
-        assert episodes(preset) <= 200, name
+        assert preset.worst_case_steps <= sim_eval.STEP_BUDGET, name
         if name.startswith("benchmark-"):
             for split, suite, ids in preset.groups:
                 (seen if split == "seen" else held).update((suite, i) for i in ids)
@@ -66,22 +66,24 @@ def test_leak_check_ignores_the_seen_instruction_split():
 class EnvConfig:
     task: str
     task_ids: list | None = None
+    observation_height: int = 360
+    observation_width: int = 360
 
 
 def test_split_envs_are_stock_envs_per_group():
     calls = []
 
     def stock(cfg, n_envs, use_async_envs):
-        calls.append((cfg.task, cfg.task_ids, n_envs))
+        calls.append((cfg.task, cfg.task_ids, n_envs, cfg.observation_height))
         return {cfg.task: {i: f"{cfg.task}:{i}" for i in cfg.task_ids or [0]}}
 
-    envs = sim_eval.make_env(stock, EnvConfig("split:probe"), 2, True)
+    envs = sim_eval.make_env(stock, EnvConfig("split:probe"), 22, True)
     assert list(envs)[:2] == ["seen/libero_spatial", "seen/libero_object"]
     assert envs["unseen_seen_scene/libero_90"] == {
         18: "libero_90:18",
         33: "libero_90:33",
     }
-    assert calls[0] == ("libero_spatial", [0, 4, 8], 2)
+    assert calls[0] == ("libero_spatial", [0, 4, 8], 4, 256)  # capped at 4 episodes
     assert sim_eval.make_env(stock, EnvConfig("libero_10"), 1, False) == {
         "libero_10": {0: "libero_10:0"}
     }
@@ -301,6 +303,27 @@ def test_checkpoint_command_follows_the_saved_run(tmp_path):
     args = command(Config(text=False, envs=4), model, tmp_path / "out")
     assert Path(args[0]).name == "lerobot-eval"
     assert "--env.task=split:checkpoint" in args and "--seed=7" in args
-    assert "--eval.n_episodes=4" in args and "--eval.batch_size=4" in args
+    assert "--eval.n_episodes=3" in args and "--eval.batch_size=3" in args
     assert "--env.observation_height=128" in args and "--policy.eval_text=false" in args
     assert f"--policy.path={model}" in args
+
+
+def test_other_policies_get_lerobots_eval(monkeypatch):
+    monkeypatch.setitem(sim_eval._state, "preset", None)
+    policy = Policy()
+    policy.config.type = "act"
+    seen = []
+    info = sim_eval.eval_policy_all(
+        lambda *a, policy, **k: seen.append(k) or {"overall": {}},
+        policy=policy,
+        max_episodes_rendered=10,
+    )
+    assert seen == [{"max_episodes_rendered": 10}] and "vla" not in info
+
+
+def test_a_recording_failure_does_not_stop_the_eval(tmp_path, monkeypatch):
+    monkeypatch.setitem(sim_eval._state, "preset", "probe")
+    monkeypatch.setattr(sim_eval, "record", lambda *a: 1 / 0)
+    evaluate, _ = stock_eval({("seen/libero_goal", 4): [True]})
+    info = sim_eval.eval_policy_all(evaluate, policy=Policy(), start_seed=0)
+    assert info["vla"]["preset"] == "probe"

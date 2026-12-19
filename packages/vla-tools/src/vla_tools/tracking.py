@@ -164,11 +164,13 @@ class Tracker:
             )
             self.run = wandb.init(**arguments, mode="offline")
             shared = False
+        if config.shared:
+            # Training-time evals, in-loop or from other processes, share its update axis.
+            self.run.define_metric("eval/*", step_metric="train/update")
         self.event = max(previous.get("last_event", -1) + 1, self.run.step)
         self.run.define_metric("train/update")
         self.run.define_metric("train/*", step_metric="train/update")
         self.run.define_metric("val/*", step_metric="train/update")
-        self.run.define_metric("eval/*", step_metric="train/update")
         self.run.define_metric("collection/episodes_committed")
         self.run.define_metric(
             "collection/*", step_metric="collection/episodes_committed"
