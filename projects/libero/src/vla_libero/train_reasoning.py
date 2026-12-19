@@ -30,6 +30,12 @@ from vla_tools.policy import runtime_environment
 from vla_tools.tracking import WandbConfig, install_native_logging, write_json
 
 from vla_libero import sim_eval
+from vla_libero.preemption import (
+    OUT_OF_MEMORY,
+    PREEMPTED,
+    Preempted,
+    start_preemption,
+)
 from vla_libero.sim_eval import first_suite, preset_name
 
 
@@ -56,6 +62,15 @@ class Config:
     save_freq: int = 5000
     keep_every: int = 20000
     """Besides the latest two, keep checkpoints whose step is a multiple of this."""
+    # Checkpoint and exit (code 75) when other processes take this much more GPU memory
+    # than at start (0 disables), or when steps slow 2.5x (WSL spill), or 76 on a CUDA
+    # OOM; vla-libero-train-supervised resumes.
+    preempt_foreign_gb: float = 3.0
+    gpu_memory_source: str = "torch"
+    """How to read device memory: "torch" (cudaMemGetInfo) or "nvidia-smi"."""
+    resume_free_gb: float = 30.0
+    """Free GPU memory the supervisor waits for before each (re)start."""
+    max_stalls: int = 3
     # Periodic simulator evaluation through LeRobot (0 disables it).
     rollout_eval_freq: int = 5000
     eval_preset: str = "probe"
@@ -139,12 +154,13 @@ def native_args(config: Config) -> list[str]:
     ]
 
 
+def last_train_config(output: Path) -> Path:
+    """The train_config.json of the run's `last` checkpoint (what resume loads)."""
+    return output / "checkpoints/last/pretrained_model/train_config.json"
+
+
 def saved_train_config(config: Config) -> dict:
-    return json.loads(
-        (
-            config.output / "checkpoints/last/pretrained_model/train_config.json"
-        ).read_text()
-    )
+    return json.loads(last_train_config(config.output).read_text())
 
 
 def preflight_libero(suite: str) -> None:
@@ -222,7 +238,7 @@ def check_heldout(root: Path) -> None:
 
 
 def resume_args(config: Config) -> list[str]:
-    saved = config.output / "checkpoints/last/pretrained_model/train_config.json"
+    saved = last_train_config(config.output)
     if not saved.is_file():
         raise FileNotFoundError(f"No checkpoint to resume: {saved}")
     # The length and checkpoint cadence may change on resume (to extend a run); everything
@@ -309,22 +325,30 @@ def main(argv=None):
 
     sim_eval.setup()
     install_checkpoint_retention(lerobot_train, config.keep_every)
+    watcher = start_preemption(lerobot_train, config)
 
     get_tracker = install_native_logging(
         lerobot_train, {"wandb": asdict(config.wandb)}, record
     )
     sim_eval.use_training_tracker(get_tracker)
-    failed = True
+    status = "failed_or_interrupted"
     try:
         sys.argv = [sys.argv[0], *args]
         lerobot_train.train()
-        failed = False
+        status = "complete"
+    except Preempted as stop:
+        status = {PREEMPTED: "preempted", OUT_OF_MEMORY: "out_of_memory"}.get(
+            stop.code, "stopped"
+        )
+        record["preemptions"] = [*record.get("preemptions", []), stop.reason]
+        raise
     finally:
-        record["status"] = "failed_or_interrupted" if failed else "complete"
+        watcher.stop()
+        record["status"] = status
         write_json(record_path, record)
         tracker = get_tracker()
         if tracker:
-            tracker.finish(failed)
+            tracker.finish(status != "complete")
 
 
 if __name__ == "__main__":

@@ -564,6 +564,162 @@ def test_resume_can_extend_the_run(tmp_path):
     assert "--resume=true" in args and "--steps=60" in args and "--save_freq=20" in args
 
 
+def test_gpu_watcher_ignores_own_memory_and_warmup():
+    from vla_libero.preemption import GIB, GpuWatcher
+
+    now = [0.0]
+    used, own = [10 * GIB], [8 * GIB]
+    watcher = GpuWatcher(
+        2.0,
+        warmup_s=10,
+        read=lambda: (used[0], 32 * GIB),
+        own=lambda: own[0],
+        clock=lambda: now[0],
+        patience=2,
+    )
+    assert not watcher.poll()  # baseline: 2 GB foreign
+    used[0] += GIB  # our cuBLAS workspace appears during warmup
+    assert not watcher.poll()
+    now[0] = 20
+    used[0] += 4 * GIB
+    own[0] += 4 * GIB  # training grows its own cache
+    assert not watcher.poll()
+    watcher.pause()  # our own EGL rollouts do not count
+    used[0] += 5 * GIB
+    assert not watcher.poll()
+    used[0] -= 5 * GIB
+    watcher.resume(settle_s=5)
+    assert not watcher.poll()
+    now[0] = 30
+    used[0] += 2.5 * GIB  # a game arrives
+    assert not watcher.poll()  # one reading over the limit is not enough
+    assert watcher.poll() and "2.5 GB" in watcher.reason
+
+
+def test_preemption_saves_at_the_next_update_boundary_and_exits():
+    import torch
+    from vla_libero.preemption import (
+        OUT_OF_MEMORY,
+        STOPPED,
+        GpuWatcher,
+        Preempted,
+        install_preemption,
+    )
+
+    trainer = type("T", (), {})()
+    trainer.should_save_checkpoint = lambda step, freq, total: step % freq == 0
+    marked = []
+    trainer.update_last_checkpoint = marked.append
+
+    def update(tracker, policy, batch, optimizer, *args, **kwargs):
+        if batch == "oom":
+            raise torch.cuda.OutOfMemoryError("full")
+        return tracker, {"ok": True}
+
+    trainer.update_policy = update
+    watcher = GpuWatcher(1.0, read=lambda: (0, 1), own=lambda: 0)
+    install_preemption(trainer, watcher, accumulation=4)
+    assert not trainer.should_save_checkpoint(6, 1000, 10_000)
+    model = torch.nn.Linear(2, 1)
+    model(torch.ones(1, 2)).sum().backward()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, 1)
+    result = trainer.update_policy("t", model, "oom", optimizer, lr_scheduler=scheduler)
+    assert result == ("t", {})
+    assert model.weight.grad is None and scheduler.last_epoch == 1
+    assert watcher.code == OUT_OF_MEMORY
+    assert not trainer.should_save_checkpoint(6, 1000, 10_000)  # mid-update
+    assert trainer.should_save_checkpoint(8, 1000, 10_000)
+    watcher.trigger("stopped by SIGINT", STOPPED)  # a stop request wins
+    with pytest.raises(Preempted) as stop:
+        trainer.update_last_checkpoint("ckpt/000008")
+    assert stop.value.code == STOPPED and marked == ["ckpt/000008"]
+
+
+def test_supervisor_resumes_after_preemption_and_stops_on_stalls(tmp_path):
+    from vla_libero import supervise
+    from vla_libero.preemption import OUT_OF_MEMORY, PREEMPTED
+
+    output = tmp_path / "run"
+    checkpoints = output / "checkpoints"
+
+    def save(step):
+        saved = checkpoints / f"{step:06d}/pretrained_model/train_config.json"
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text("{}")
+        last = checkpoints / "last"
+        if last.is_symlink():
+            last.unlink()
+        last.symlink_to(saved.parents[1])
+
+    calls = []
+
+    def run(command):
+        calls.append(command)
+        save(5000 * len(calls))
+        return PREEMPTED if len(calls) < 3 else 0
+
+    argv = ["--output", str(output), "--no-text"]
+    assert supervise.main(argv, run=run, wait=lambda *a: None) == 0
+    assert "--resume" not in calls[0] and calls[1][-1] == "--resume"
+
+    # An existing run is not resumed unless asked: train_reasoning refuses it.
+    fresh = []
+    supervise.main(argv, run=lambda c: fresh.append(c) or 1, wait=lambda *a: None)
+    assert "--resume" not in fresh[0]
+
+    argv = [*argv, "--resume"]
+    stuck = []
+    code = supervise.main(
+        argv,
+        run=lambda command: stuck.append(command) or PREEMPTED,
+        wait=lambda *a: None,
+    )
+    assert code == PREEMPTED and len(stuck) == 3
+
+    ooms = []
+
+    def oom(command):
+        ooms.append(command)
+        save(20000 + 8 * len(ooms))
+        return OUT_OF_MEMORY
+
+    assert supervise.main(argv, run=oom, wait=lambda *a: None) == OUT_OF_MEMORY
+    assert len(ooms) == 3  # new checkpoints, but every exit was an OOM
+
+
+def test_stop_signal_checkpoints_and_is_not_resumed():
+    import os
+    import signal
+
+    from vla_libero.preemption import STOPPED, GpuWatcher, install_stop_signals
+
+    watcher = GpuWatcher(0)
+    previous = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    try:
+        install_stop_signals(watcher)
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert watcher.event.is_set() and watcher.code == STOPPED
+        assert "SIGTERM" in watcher.reason
+    finally:
+        signal.signal(signal.SIGINT, previous[0])
+        signal.signal(signal.SIGTERM, previous[1])
+
+
+def test_supervisor_forwards_stop_signals():
+    import sys
+
+    from vla_libero.supervise import run_forwarding
+
+    script = (
+        "import signal,sys,time,os\n"
+        "signal.signal(signal.SIGTERM, lambda *a: sys.exit(130))\n"
+        "os.kill(os.getppid(), signal.SIGTERM)\n"
+        "time.sleep(10)\n"
+    )
+    assert run_forwarding([sys.executable, "-c", script]) == 130
+
+
 def test_heldout_check_reads_the_dataset_tasks(tmp_path, monkeypatch):
     import pandas as pd
     from vla_libero import sim_eval
@@ -583,3 +739,19 @@ def test_heldout_check_reads_the_dataset_tasks(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match=r"libero_90\[0\]"):
         check_heldout(tmp_path)
+
+
+def test_gpu_watcher_fires_on_a_run_of_slow_steps():
+    from vla_libero.preemption import GpuWatcher
+
+    watcher = GpuWatcher(0, slow_steps=3, min_reference=10)
+    for i in range(30):
+        watcher.step_time(1.0 + (0.3 if i % 8 == 7 else 0))  # optimizer steps vary
+    watcher.step_time(5.0)
+    watcher.step_time(5.0)
+    watcher.step_time(1.0)  # one stall (e.g. a checkpoint flush) resets
+    watcher.step_time(5.0)
+    watcher.step_time(5.0)
+    assert not watcher.event.is_set()
+    watcher.step_time(5.3)
+    assert watcher.event.is_set() and "5.3x slower" in watcher.reason
