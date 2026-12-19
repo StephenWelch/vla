@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -77,6 +77,35 @@ def _size(feature: dict) -> tuple[int, int] | None:
     return int(shape[1]), int(shape[0])
 
 
+def _tasks_from_data(root: Path) -> dict[int, tuple[str, ...]]:
+    """Task strings per episode from the data files, for metadata without a tasks column."""
+    path = root / "meta/tasks.parquet"
+    if not path.exists():
+        return {}
+    tasks = pq.read_table(path).to_pandas()
+    if "task" in tasks.columns:
+        labels = dict(zip(tasks["task_index"].astype(int), tasks["task"], strict=True))
+    else:
+        labels = {int(i): str(task) for task, i in tasks["task_index"].items()}
+    found: dict[int, list[str]] = {}
+    for path in sorted((root / "data").rglob("*.parquet")):
+        if "task_index" not in pq.read_schema(path).names:
+            return {}
+        table = pq.read_table(path, columns=["episode_index", "task_index"])
+        for episode, task in zip(
+            table.column("episode_index").to_pylist(),
+            table.column("task_index").to_pylist(),
+            strict=True,
+        ):
+            if episode is None or task is None:
+                continue
+            names = found.setdefault(int(episode), [])
+            label = labels.get(int(task))
+            if label is not None and label not in names:
+                names.append(label)
+    return {episode: tuple(names) for episode, names in found.items()}
+
+
 def load(root: Path) -> DatasetInfo:
     root = Path(root)
     info = json.loads((root / "meta/info.json").read_text())
@@ -122,6 +151,14 @@ def load(root: Path) -> DatasetInfo:
                 )
             )
     episodes.sort(key=lambda episode: episode.index)
+    if any(not episode.tasks for episode in episodes):
+        names = _tasks_from_data(root)
+        episodes = [
+            replace(episode, tasks=names.get(episode.index, ()))
+            if not episode.tasks
+            else episode
+            for episode in episodes
+        ]
     sizes = {
         camera: size
         for camera in cameras

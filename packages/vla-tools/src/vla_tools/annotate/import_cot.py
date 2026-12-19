@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -59,6 +59,14 @@ class ImportConfig:
     """Subtask text for a final trace that ends in 'finish' instead of an imperative."""
     source_name: str | None = None
     """Recorded as the records' model, e.g. 'Fitz135/libero_cot'. Default: the source dir name."""
+    smooth: bool = True
+    """Merge per-frame traces into phases: runs of similar subtasks, none shorter than
+    --min-seconds. --no-smooth starts a segment at every change of trace text."""
+    min_seconds: float = 1.0
+    similarity: float = 0.5
+    """Noun overlap (Jaccard) at which two subtasks with the same verb class are one phase."""
+    traces: int = 4
+    """Most frequent distinct traces kept per smoothed segment (the most frequent is chosen)."""
     overwrite: bool = False
     episodes: list[int] | None = None
     """Target episode indices to import. Default: all that match."""
@@ -287,6 +295,177 @@ def segments_from(
     return subtasks, segments
 
 
+VERB_CLASSES = {
+    "pick": "pick grasp grab lift acquire secure take get hold raise",
+    "place": "place put set lower drop release deposit insert rest stack",
+    "move": "move carry transport bring transfer position align approach reach go",
+    "open": "open pull",
+    "close": "close shut push",
+    "turn": "turn rotate switch twist",
+}
+VERB = {word: verb for verb, words in VERB_CLASSES.items() for word in words.split()}
+STOP = frozenset(
+    [
+        "the",
+        "a",
+        "an",
+        "it",
+        "to",
+        "of",
+        "on",
+        "in",
+        "into",
+        "onto",
+        "from",
+        "and",
+        "with",
+        "at",
+        "its",
+        "toward",
+        "towards",
+        "over",
+        "up",
+        "down",
+        "above",
+        "then",
+        "inside",
+        "that",
+        "is",
+        "which",
+        "this",
+        "next",
+    ]
+)
+
+
+def phase_key(subtask: str) -> tuple[str, frozenset]:
+    """(verb class, object words) of a subtask, so rewordings of one phase compare equal."""
+    words = re.findall(r"[a-z]+", subtask.lower())
+    verb = next((VERB[w] for w in words if w in VERB), words[0] if words else "")
+    return verb, frozenset(w for w in words if w not in STOP and w not in VERB)
+
+
+def _similar(a: tuple, b: tuple, threshold: float) -> bool:
+    if a == b:
+        return True
+    if a[0] != b[0]:
+        return False
+    if not a[1] or not b[1]:
+        return True
+    return len(a[1] & b[1]) / len(a[1] | b[1]) >= threshold
+
+
+@dataclass
+class _Run:
+    start: int
+    end: int
+    subtasks: Counter
+    traces: Counter  # (subtask, reasoning) -> frames
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start + 1
+
+    @property
+    def subtask(self) -> str:
+        return self.subtasks.most_common(1)[0][0]
+
+    def absorb(self, other: _Run, relabel: bool = True) -> None:
+        """Take in a neighbouring run; ``relabel=False`` keeps this run's wordings."""
+        self.start, self.end = min(self.start, other.start), max(self.end, other.end)
+        if relabel:
+            self.subtasks.update(other.subtasks)
+            self.traces.update(other.traces)
+
+
+def smooth_segments(
+    traces: list[str],
+    finish_text: str,
+    min_frames: int,
+    similarity: float = 0.5,
+    keep: int = 4,
+) -> tuple[list[str], list[Segment]]:
+    """Phases from per-frame traces whose wording drifts frame to frame.
+
+    Consecutive frames with similar subtasks (same verb class, overlapping
+    objects) form one run; runs shorter than ``min_frames`` join their more
+    similar neighbour, except a final ``finish``. Each segment's subtask is its
+    most frequent wording, and its traces are the most frequent traces with it.
+    """
+    parsed: list[tuple[str, str]] = []
+    cache: dict[str, tuple[str, str]] = {}
+    for text in traces:
+        if text not in cache:
+            cache[text] = parse_trace(text, finish_text)
+        reasoning, subtask = cache[text]
+        if not subtask:  # an empty trace continues the previous frame
+            reasoning, subtask = parsed[-1] if parsed else ("", "unknown")
+        parsed.append((reasoning, subtask))
+
+    runs: list[_Run] = []
+    for frame, (reasoning, subtask) in enumerate(parsed):
+        if runs and _similar(
+            phase_key(runs[-1].subtask), phase_key(subtask), similarity
+        ):
+            runs[-1].absorb(
+                _Run(frame, frame, Counter([subtask]), Counter([(subtask, reasoning)]))
+            )
+        else:
+            runs.append(
+                _Run(frame, frame, Counter([subtask]), Counter([(subtask, reasoning)]))
+            )
+
+    def merge_similar() -> None:
+        i = 1
+        while i < len(runs):
+            if _similar(
+                phase_key(runs[i - 1].subtask), phase_key(runs[i].subtask), similarity
+            ):
+                runs[i - 1].absorb(runs.pop(i))
+            else:
+                i += 1
+
+    def protected(i: int) -> bool:
+        return i == len(runs) - 1 and runs[i].subtask == finish_text
+
+    while len(runs) > 1:
+        short = [
+            i
+            for i, run in enumerate(runs)
+            if run.length < min_frames and not protected(i)
+        ]
+        if not short:
+            break
+        i = min(short, key=lambda j: (runs[j].length, j))
+        key = phase_key(runs[i].subtask)
+        neighbours = [j for j in (i - 1, i + 1) if 0 <= j < len(runs)]
+
+        def score(j: int, key: tuple = key) -> tuple:
+            other = phase_key(runs[j].subtask)
+            overlap = len(key[1] & other[1]) / max(1, len(key[1] | other[1]))
+            return (not protected(j), key[0] == other[0], overlap, runs[j].length)
+
+        target = max(neighbours, key=score)
+        runs[target].absorb(runs.pop(i), relabel=False)
+        merge_similar()
+
+    subtasks: list[str] = []
+    segments: list[Segment] = []
+    for run in runs:
+        subtask = run.subtask
+        if subtask not in subtasks:
+            subtasks.append(subtask)
+        texts = [
+            {"style": STYLE, "text": reasoning}
+            for (name, reasoning), _ in run.traces.most_common()
+            if name == subtask and reasoning
+        ][:keep]
+        segments.append(
+            Segment(subtasks.index(subtask), subtask, run.start, run.end, texts)
+        )
+    return subtasks, segments
+
+
 def _same(a, b) -> bool:
     if isinstance(a, str) or isinstance(b, str):
         return a == b
@@ -322,7 +501,16 @@ def run(config: ImportConfig) -> dict:
             continue
         episode = source[pairs[target.index]]
         traces = _decode_runs(episode.traces, decode)
-        subtasks, segments = segments_from(traces, config.finish_text)
+        if config.smooth:
+            subtasks, segments = smooth_segments(
+                traces,
+                config.finish_text,
+                max(1, round(config.min_seconds * info.fps)),
+                config.similarity,
+                config.traces,
+            )
+        else:
+            subtasks, segments = segments_from(traces, config.finish_text)
         if not any(s.reasoning for s in segments):
             empty.append(target.index)
             continue
@@ -334,7 +522,13 @@ def run(config: ImportConfig) -> dict:
             "fps": info.fps,
             "cameras": [],
             "model": f"import:{name}",
-            "options": {"source": str(config.source), "source_episode": episode.index},
+            "options": {
+                "source": str(config.source),
+                "source_episode": episode.index,
+                "smooth": config.smooth,
+                "min_seconds": config.min_seconds,
+                "similarity": config.similarity,
+            },
             "segments": [segment.to_dict() for segment in segments],
             "warnings": [],
             "cost_usd": 0.0,
