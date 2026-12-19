@@ -229,10 +229,12 @@ def resume_args(config: Config) -> list[str]:
     saved = config.output / "checkpoints/last/pretrained_model/train_config.json"
     if not saved.is_file():
         raise FileNotFoundError(f"No checkpoint to resume: {saved}")
-    # The checkpoint cadence may change on resume; everything else follows the saved run.
+    # The length and checkpoint cadence may change on resume (to extend a run); everything
+    # else, the LR schedule included, follows the saved run.
     return [
         f"--config_path={saved.resolve()}",
         "--resume=true",
+        f"--steps={config.steps}",
         f"--save_freq={config.save_freq}",
     ]
 

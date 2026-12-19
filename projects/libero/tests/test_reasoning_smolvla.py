@@ -559,3 +559,13 @@ def test_checkpoint_retention_keeps_recent_and_milestones(tmp_path):
         "035000",
         "last",
     ]
+
+
+def test_resume_can_extend_the_run(tmp_path):
+    from vla_libero.train_reasoning import Config, resume_args
+
+    saved = tmp_path / "out/checkpoints/last/pretrained_model/train_config.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text("{}")
+    args = resume_args(Config(output=tmp_path / "out", steps=60, save_freq=20))
+    assert "--resume=true" in args and "--steps=60" in args and "--save_freq=20" in args
