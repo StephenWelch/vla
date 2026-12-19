@@ -1,0 +1,19 @@
+# Milestone 3: adds the reasoning and subtask text block from the smoothed libero_cot labels.
+dataset_root: ${oc.env:LIBERO_CACHE,outputs/libero/cache}/datasets/a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4
+dataset_repo_id: lerobot/libero
+output: ${oc.env:LIBERO_DATA_ROOT,outputs/libero}/runs/reasoning-smolvla-text
+cache: ${oc.env:LIBERO_CACHE,outputs/libero/cache}
+text: true
+text_annotations: ${oc.env:LIBERO_CACHE,outputs/libero/cache}/datasets/a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4-annotations-cot
+knowledge_insulation: true
+history_frames: 6
+history_stride: 10
+steps: 30000
+batch_size: 8
+gradient_accumulation: 4
+workers: 8
+wandb:
+  enable: true
+  project: vla-libero
+  name: reasoning-smolvla-text
+  tags: [smolvla, libero, reasoning-smolvla, libero-cot, 32-layer]
