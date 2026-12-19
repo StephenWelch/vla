@@ -540,9 +540,21 @@ def test_checkpoint_retention_keeps_recent_and_milestones(tmp_path):
     for step in (5000, 10000, 15000, 20000, 25000, 30000, 35000):
         (tmp_path / f"{step:06d}").mkdir()
     (tmp_path / "last").symlink_to(tmp_path / "035000")
-    prune_checkpoints(tmp_path, keep_every=20000)
+    prune_checkpoints(tmp_path, tmp_path / "035000", keep_every=20000)
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "020000",
+        "030000",
+        "035000",
+        "last",
+    ]
+    # A rewound run keeps the checkpoint it just wrote and the abandoned later ones.
+    (tmp_path / "025000").mkdir()
+    (tmp_path / "last").unlink()
+    (tmp_path / "last").symlink_to(tmp_path / "025000")
+    prune_checkpoints(tmp_path, tmp_path / "025000", keep_every=20000)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "020000",
+        "025000",
         "030000",
         "035000",
         "last",

@@ -186,18 +186,28 @@ def install_eval_hygiene(trainer) -> None:
     trainer.eval_policy_all = wrapped
 
 
-def prune_checkpoints(directory: Path, keep_every: int, keep_last: int = 2) -> None:
-    """Delete numbered checkpoints except the latest `keep_last` and multiples of `keep_every`."""
+def prune_checkpoints(
+    directory: Path, current: Path, keep_every: int, keep_last: int = 2
+) -> None:
+    """Delete numbered checkpoints except `current`, `last`'s target, the latest
+    `keep_last` at or below `current`, multiples of `keep_every`, and anything above `current`."""
     import shutil
 
+    now = int(current.name)
     steps = sorted(
         (int(path.name), path)
         for path in directory.iterdir()
         if path.is_dir() and not path.is_symlink() and path.name.isdecimal()
     )
-    recent = {step for step, _ in steps[-keep_last:]}
+    keep = {step for step, _ in [s for s in steps if s[0] <= now][-keep_last:]}
+    keep.add(now)
+    last = directory / "last"
+    if last.is_symlink() and last.resolve().name.isdecimal():
+        keep.add(int(last.resolve().name))
     for step, path in steps:
-        if step not in recent and not (keep_every > 0 and step % keep_every == 0):
+        if step > now:
+            continue  # Another branch of the run (after a rewind): never ours to delete.
+        if step not in keep and not (keep_every > 0 and step % keep_every == 0):
             shutil.rmtree(path)
 
 
@@ -206,7 +216,11 @@ def install_checkpoint_retention(trainer, keep_every: int) -> None:
 
     def wrapped(*args, checkpoint_dir, **kwargs):
         save(*args, checkpoint_dir=checkpoint_dir, **kwargs)
-        prune_checkpoints(Path(checkpoint_dir).parent, keep_every)
+        from lerobot.distributed.utils import is_main_process
+
+        if is_main_process():
+            path = Path(checkpoint_dir)
+            prune_checkpoints(path.parent, path, keep_every)
 
     trainer.save_checkpoint = wrapped
 
@@ -215,7 +229,12 @@ def resume_args(config: Config) -> list[str]:
     saved = config.output / "checkpoints/last/pretrained_model/train_config.json"
     if not saved.is_file():
         raise FileNotFoundError(f"No checkpoint to resume: {saved}")
-    return [f"--config_path={saved.resolve()}", "--resume=true"]
+    # The checkpoint cadence may change on resume; everything else follows the saved run.
+    return [
+        f"--config_path={saved.resolve()}",
+        "--resume=true",
+        f"--save_freq={config.save_freq}",
+    ]
 
 
 def main(argv=None):
