@@ -617,13 +617,15 @@ def test_preemption_saves_at_the_next_update_boundary_and_exits():
     watcher = GpuWatcher(1.0, read=lambda: (0, 1), own=lambda: 0)
     install_preemption(trainer, watcher, accumulation=4)
     assert not trainer.should_save_checkpoint(6, 1000, 10_000)
+    watcher.trigger("game")
+    assert not trainer.should_save_checkpoint(6, 1000, 10_000)  # mid-update
+    assert trainer.should_save_checkpoint(8, 1000, 10_000)
     model = torch.nn.Linear(2, 1)
     model(torch.ones(1, 2)).sum().backward()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
     assert trainer.update_policy("t", model, "oom", optimizer) == ("t", {})
     assert model.weight.grad is None and watcher.event.is_set()
-    assert not trainer.should_save_checkpoint(6, 1000, 10_000)
-    assert trainer.should_save_checkpoint(8, 1000, 10_000)
+    assert trainer.should_save_checkpoint(6, 1000, 10_000)  # an OOM saves at once
     with pytest.raises(Preempted) as stop:
         trainer.update_last_checkpoint("ckpt/000008")
     assert stop.value.code == PREEMPTED and marked == ["ckpt/000008"]
@@ -640,7 +642,9 @@ def test_supervisor_resumes_after_preemption_and_stops_on_stalls(tmp_path):
     def run(command):
         calls.append(command)
         step = 5000 * len(calls)
-        (checkpoints / f"{step:06d}").mkdir(parents=True, exist_ok=True)
+        saved = checkpoints / f"{step:06d}/pretrained_model/train_config.json"
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text("{}")
         last = checkpoints / "last"
         if last.is_symlink():
             last.unlink()
@@ -658,3 +662,35 @@ def test_supervisor_resumes_after_preemption_and_stops_on_stalls(tmp_path):
         wait=lambda *a: None,
     )
     assert code == PREEMPTED and len(stuck) == 3
+
+
+def test_stop_signal_checkpoints_and_is_not_resumed():
+    import os
+    import signal
+
+    from vla_libero.preemption import STOPPED, GpuWatcher, install_stop_signals
+
+    watcher = GpuWatcher(0)
+    previous = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    try:
+        install_stop_signals(watcher)
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert watcher.event.is_set() and watcher.code == STOPPED
+        assert "SIGTERM" in watcher.reason and not watcher.urgent
+    finally:
+        signal.signal(signal.SIGINT, previous[0])
+        signal.signal(signal.SIGTERM, previous[1])
+
+
+def test_supervisor_forwards_stop_signals():
+    import sys
+
+    from vla_libero.supervise import run_forwarding
+
+    script = (
+        "import signal,sys,time,os\n"
+        "signal.signal(signal.SIGTERM, lambda *a: sys.exit(130))\n"
+        "os.kill(os.getppid(), signal.SIGTERM)\n"
+        "time.sleep(10)\n"
+    )
+    assert run_forwarding([sys.executable, "-c", script]) == 130

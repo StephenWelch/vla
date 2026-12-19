@@ -3,21 +3,24 @@
 Under WSL a game that takes VRAM does not make training fail: Windows oversubscribes
 the card, spills training into shared memory and the run crawls or takes WSL down.
 `GpuWatcher` polls device memory from a background thread and flags a preemption when
-memory used outside this process grows past `foreign_gb` above what it saw at start.
-`install_preemption` then makes LeRobot's loop save a full checkpoint at the next
-optimizer-update boundary and exit with `PREEMPTED`. A CUDA out-of-memory error in a
-training step does the same, after dropping that step's partial gradients.
-`vla_libero.supervise` waits for the GPU and resumes from that checkpoint.
+memory used outside this process grows past `foreign_gb` above its warmup baseline.
+`install_preemption` makes LeRobot's loop save a full checkpoint at the next
+optimizer-update boundary and exit with `PREEMPTED`; `vla_libero.supervise` waits for
+the GPU and resumes. A CUDA out-of-memory error in a training step saves at once from
+the last complete update. SIGINT/SIGTERM also save first, then exit with `STOPPED`,
+which the supervisor does not resume.
 """
 
 import logging
 import shutil
+import signal
 import subprocess
 import threading
 import time
 
 LOGGER = logging.getLogger(__name__)
 PREEMPTED = 75  # EX_TEMPFAIL: try again later.
+STOPPED = 130  # Stopped on request: do not resume automatically.
 GIB = 1024**3
 
 
@@ -48,14 +51,18 @@ def device_memory(source: str = "torch") -> tuple[float, float]:
 def own_memory() -> float:
     import torch
 
-    return float(torch.cuda.memory_reserved())
+    # The nested stats skip memory_reserved()'s flatten-and-sort under the GIL.
+    stats = torch.cuda.memory_stats_as_nested_dict()
+    return float(stats["reserved_bytes"]["all"]["current"])
 
 
 class GpuWatcher:
     """Flags a preemption once foreign GPU memory grows by `foreign_gb` over its baseline.
 
     Foreign memory is device use minus this process's reserved memory; the baseline,
-    the most seen during `warmup_s`, absorbs our CUDA context and anything already running.
+    the most seen during `warmup_s`, absorbs our CUDA context and anything already
+    running. `trigger` can also be called directly (OOM, signals); an `urgent` trigger
+    saves at the next step instead of the next update boundary.
     """
 
     def __init__(
@@ -75,19 +82,20 @@ class GpuWatcher:
         self.warm_until = clock() + warmup_s
         self.baseline = None
         self.reason = None
+        self.code = PREEMPTED
+        self.urgent = False
         self.event = threading.Event()
         self._stop = threading.Event()
 
-    def foreign(self) -> float:
-        used, _ = self.read()
-        return used - self.own()
-
     def poll(self) -> bool:
-        foreign = self.foreign()
+        used, _ = self.read()
+        foreign = used - self.own()
         if self.baseline is None or self.clock() < self.warm_until:
             # While the model loads and the first steps run, this process's own
             # non-PyTorch memory (CUDA context, cuBLAS workspaces) still grows.
-            self.baseline = max(foreign, self.baseline or foreign)
+            self.baseline = (
+                foreign if self.baseline is None else max(self.baseline, foreign)
+            )
         elif foreign - self.baseline > self.limit:
             self.trigger(
                 f"{(foreign - self.baseline) / GIB:.1f} GB of GPU memory taken by "
@@ -95,10 +103,11 @@ class GpuWatcher:
             )
         return self.event.is_set()
 
-    def trigger(self, reason: str) -> None:
+    def trigger(self, reason: str, code: int = PREEMPTED, urgent: bool = False):
+        self.urgent = self.urgent or urgent
         if not self.event.is_set():
-            self.reason = reason
-            LOGGER.warning("Preempting training: %s", reason)
+            self.reason, self.code = reason, code
+            LOGGER.warning("Checkpointing and exiting: %s", reason)
             self.event.set()
 
     def run(self) -> None:
@@ -110,7 +119,8 @@ class GpuWatcher:
             self._stop.wait(self.interval)
 
     def start(self) -> "GpuWatcher":
-        threading.Thread(target=self.run, name="gpu-watcher", daemon=True).start()
+        if self.limit > 0:
+            threading.Thread(target=self.run, name="gpu-watcher", daemon=True).start()
         return self
 
     def stop(self) -> None:
@@ -118,56 +128,79 @@ class GpuWatcher:
 
 
 class Preempted(SystemExit):
-    def __init__(self, reason):
-        super().__init__(PREEMPTED)
+    def __init__(self, reason, code=PREEMPTED):
+        super().__init__(code)
         self.reason = reason
 
 
 def install_preemption(trainer, watcher: GpuWatcher, accumulation: int) -> None:
-    """Make lerobot_train checkpoint at the next update boundary once `watcher` fires.
+    """Make lerobot_train checkpoint and exit once `watcher` fires.
 
-    Steps count micro-batches; saving only when `step % accumulation == 0` keeps the
-    resumed run's updates aligned with the original's.
+    Steps count micro-batches; a non-urgent save waits for `step % accumulation == 0`
+    so the resumed run's updates stay aligned with the original's.
     """
+    import torch
+
     should_save = trainer.should_save_checkpoint
     update_last = trainer.update_last_checkpoint
     update_policy = trainer.update_policy
 
     def save_now(step, save_freq, total_steps):
-        if watcher.event.is_set() and step % accumulation == 0:
+        if watcher.event.is_set() and (watcher.urgent or step % accumulation == 0):
             return True
         return should_save(step, save_freq, total_steps)
 
     def mark_last(checkpoint_dir):
         update_last(checkpoint_dir)
         if watcher.event.is_set():
-            raise Preempted(watcher.reason)
+            raise Preempted(watcher.reason, watcher.code)
 
     def guarded_update(train_tracker, policy, batch, optimizer, *args, **kwargs):
-        import torch
-
         try:
             return update_policy(
                 train_tracker, policy, batch, optimizer, *args, **kwargs
             )
         except torch.cuda.OutOfMemoryError:
-            # Skip this micro-batch: drop its partial gradients, free the cache and
-            # checkpoint at the next boundary from the last complete update.
-            optimizer.zero_grad(set_to_none=True)
-            torch.cuda.empty_cache()
-            watcher.trigger("CUDA out of memory in a training step")
-            return train_tracker, {}
+            pass
+        # Outside the handler, so the failed step's frames (and activations) are freed.
+        optimizer.zero_grad(set_to_none=True)
+        torch.cuda.empty_cache()
+        watcher.trigger("CUDA out of memory in a training step", urgent=True)
+        return train_tracker, {}
 
     trainer.should_save_checkpoint = save_now
     trainer.update_last_checkpoint = mark_last
     trainer.update_policy = guarded_update
 
 
-def wait_for_gpu(free_gb: float, source="nvidia-smi", interval_s=60.0, own=0.0):
-    """Block until the device has `free_gb` free (beyond `own` bytes we will release)."""
+def install_stop_signals(watcher: GpuWatcher) -> None:
+    """SIGINT/SIGTERM checkpoint at the next update boundary; a second signal kills."""
+
+    def handle(number, frame):
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        watcher.trigger(f"stopped by {signal.Signals(number).name}", code=STOPPED)
+
+    signal.signal(signal.SIGINT, handle)
+    signal.signal(signal.SIGTERM, handle)
+
+
+def start_preemption(trainer, config) -> GpuWatcher:
+    """Watcher, signal handlers and loop hooks for a train_reasoning `config`."""
+    watcher = GpuWatcher(
+        config.preempt_foreign_gb if config.device.startswith("cuda") else 0,
+        read=lambda: device_memory(config.gpu_memory_source),
+    ).start()
+    install_preemption(trainer, watcher, config.gradient_accumulation)
+    install_stop_signals(watcher)
+    return watcher
+
+
+def wait_for_gpu(free_gb: float, source="nvidia-smi", interval_s=60.0):
+    """Block until the device has `free_gb` free."""
     while True:
         used, total = device_memory(source)
-        if total - used + own >= free_gb * GIB:
+        if total - used >= free_gb * GIB:
             return
         LOGGER.info(
             "Waiting for the GPU: %.1f of %.1f GB in use", used / GIB, total / GIB
