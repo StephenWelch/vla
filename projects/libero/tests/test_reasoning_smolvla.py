@@ -321,10 +321,12 @@ def test_policy_forward_and_acting(tiny, tmp_path):
     }
     single.pop("observation.images.image_is_pad")
     single["observation.state"] = single["observation.state"][:, -1]
+    policy.text_trace = []
     action = policy.select_action(single)
     assert action.shape == (1, 7)
     (row,) = policy.text_trace
     assert row["env"] == 0 and row["step"] == 0 and row["tokens"] >= 0
+    assert {"subtask", "reasoning", "decode_s"} <= row.keys()
     assert policy.model.last_text is None
     assert len(policy._history["observation.images.image"]) == 1
     policy.select_action(single)  # from the queued chunk: no new text

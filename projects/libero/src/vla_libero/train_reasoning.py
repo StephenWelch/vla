@@ -30,7 +30,7 @@ from vla_tools.policy import runtime_environment
 from vla_tools.tracking import WandbConfig, install_native_logging, write_json
 
 from vla_libero import sim_eval
-from vla_libero.sim_eval import PRESETS, first_suite, preset_name
+from vla_libero.sim_eval import first_suite, preset_name
 
 
 @dataclass
@@ -85,7 +85,7 @@ def native_args(config: Config) -> list[str]:
         )
     if config.rollout_eval_freq < 0 or config.eval_envs < 1:
         raise ValueError("Eval budgets must be positive (rollout_eval_freq 0 disables)")
-    episodes = PRESETS[preset_name(f"split:{config.eval_preset}")].episodes
+    episodes = sim_eval.preset(config.eval_preset).episodes
     values = {
         "policy.type": "reasoning_smolvla",
         "policy.device": config.device,

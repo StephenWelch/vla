@@ -95,7 +95,7 @@ class Policy:
         self.config = type(
             "C", (), {"device": "cpu", "text": True, "pretrained_path": pretrained}
         )()
-        self.text_trace = []
+        self.text_trace = None
         self.resets = 0
 
     def reset(self):
@@ -151,7 +151,7 @@ def stock_eval(successes):
 
 def test_training_and_cli_calls_match(tmp_path, monkeypatch):
     monkeypatch.setitem(sim_eval._state, "preset", "probe")
-    monkeypatch.setitem(sim_eval._tracker, "get", None)
+    monkeypatch.setitem(sim_eval._state, "tracker", None)
     run = tmp_path / "run"
     model = run / "checkpoints/020000/pretrained_model"
     results = {("seen/libero_goal", 4): [True, False]}
@@ -183,7 +183,8 @@ def test_training_and_cli_calls_match(tmp_path, monkeypatch):
         {k: v for k, v in call.items() if k != "videos_dir"} for call in calls
     )
     assert first == second  # same seed draw and video cap
-    assert first["max_episodes_rendered"] == 2 and policy.resets == 1
+    assert first["max_episodes_rendered"] == 2 and first["n_episodes"] == 4
+    assert policy.resets == 1 and policy.text_trace is None
     assert training["vla"]["text"][0]["group"] == "seen/libero_goal"
 
     in_loop = run / "eval/probe/step_020000"
@@ -205,7 +206,7 @@ def test_training_and_cli_calls_match(tmp_path, monkeypatch):
 
 def test_later_evals_pair_with_the_previous_one(tmp_path, monkeypatch):
     monkeypatch.setitem(sim_eval._state, "preset", "probe")
-    monkeypatch.setitem(sim_eval._tracker, "get", None)
+    monkeypatch.setitem(sim_eval._state, "tracker", None)
     run = tmp_path / "run"
     for step, results in ((1000, [False, False, True]), (2000, [True, True, True])):
         evaluate, _ = stock_eval({("seen/libero_goal", 4): results})
@@ -223,8 +224,8 @@ def test_later_evals_pair_with_the_previous_one(tmp_path, monkeypatch):
 
 
 def test_statistics():
-    low, high = sim_eval.wilson(6, 12)
-    assert 20 < low < 30 and 70 < high < 80
+    stats = sim_eval._stats([{"success": i < 6} for i in range(12)])
+    assert stats["n_success"] == 6 and 20 < stats["ci95_low"] < 30
     assert sim_eval.mcnemar(0, 0) == 1.0
     assert sim_eval.mcnemar(5, 0) == pytest.approx(2 / 32)
 
@@ -232,7 +233,7 @@ def test_statistics():
 def test_training_logs_through_its_tracker(tmp_path, monkeypatch):
     logged = []
     tracker = type("T", (), {"log": lambda self, *a, **k: logged.append((a, k))})()
-    monkeypatch.setitem(sim_eval._tracker, "get", lambda: tracker)
+    monkeypatch.setitem(sim_eval._state, "tracker", lambda: tracker)
     monkeypatch.setitem(sim_eval._state, "preset", "probe")
     evaluate, _ = stock_eval({("unseen_new_scene/libero_90", 0): [False]})
     sim_eval.eval_policy_all(
@@ -298,8 +299,8 @@ def test_checkpoint_command_follows_the_saved_run(tmp_path):
     )
     assert checkpoints(tmp_path / "run") == {5000: model}
     args = command(Config(text=False, envs=4), model, tmp_path / "out")
-    assert args[1:3] == ["-m", "lerobot.scripts.lerobot_eval"]
+    assert Path(args[0]).name == "lerobot-eval"
     assert "--env.task=split:checkpoint" in args and "--seed=7" in args
     assert "--eval.n_episodes=4" in args and "--eval.batch_size=4" in args
     assert "--env.observation_height=128" in args and "--policy.eval_text=false" in args
-    assert f"--policy.path={model}" in args and Path(args[0]).name.startswith("python")
+    assert f"--policy.path={model}" in args

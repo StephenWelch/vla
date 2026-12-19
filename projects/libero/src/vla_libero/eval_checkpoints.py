@@ -47,7 +47,7 @@ def checkpoints(run: Path) -> dict[int, Path]:
 def command(config: Config, model: Path, output: Path) -> list[str]:
     saved = json.loads((model / "train_config.json").read_text())
     env = saved.get("env") or {}
-    preset = sim_eval.PRESETS[sim_eval.preset_name(f"split:{config.preset}")]
+    episodes = sim_eval.preset(config.preset).episodes
     args = {
         "policy.path": model,
         "env.type": "libero",
@@ -55,15 +55,17 @@ def command(config: Config, model: Path, output: Path) -> list[str]:
         "env.observation_height": env.get("observation_height", 256),
         "env.observation_width": env.get("observation_width", 256),
         "env.control_mode": env.get("control_mode", "relative"),
-        "eval.n_episodes": preset.episodes,
-        "eval.batch_size": min(config.envs, preset.episodes),
+        "eval.n_episodes": episodes,
+        "eval.batch_size": min(config.envs, episodes),
         "eval.use_async_envs": str(config.envs > 1).lower(),
         "seed": saved.get("seed", 1000),
         "output_dir": output,
     }
     if not config.text:
         args["policy.eval_text"] = "false"
-    return [sys.executable, "-m", "lerobot.scripts.lerobot_eval"] + [
+    # The console script, not `python -m`: under -m the eval module runs as __main__
+    # and the plugin's hooks would patch a second copy of it.
+    return [str(Path(sys.executable).parent / "lerobot-eval")] + [
         f"--{key}={value}" for key, value in args.items()
     ]
 
@@ -71,7 +73,7 @@ def command(config: Config, model: Path, output: Path) -> list[str]:
 def main(argv=None):
     config = parse_args(Config, argv)
     run = config.run.resolve()
-    label = config.preset + ("" if config.text else "-notext")
+    label = sim_eval.label(config.preset, notext=not config.text)
     if config.log_only:
         for directory in sorted((run / "eval").glob("*/step_*")):
             summary = directory / "summary.json"
@@ -100,7 +102,8 @@ def main(argv=None):
         if config.dry_run:
             continue
         # Its own process group, so a timeout also stops the simulator workers.
-        process = subprocess.Popen(args, start_new_session=True)
+        env = {**os.environ, sim_eval.RUN_ENV: str(run), sim_eval.STEP_ENV: str(step)}
+        process = subprocess.Popen(args, env=env, start_new_session=True)
         try:
             code = process.wait(timeout=config.timeout_s)
         except subprocess.TimeoutExpired:

@@ -15,6 +15,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from vla_tools.tracking import write_json
+
 LEROBOT_VERSION = "0.7.1"
 VIDEOS_PER_TASK = 2
 SEEN_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
@@ -79,14 +81,24 @@ def _presets() -> dict[str, Preset]:
 PRESETS = _presets()
 
 
+def preset(name: str) -> Preset:
+    if name not in PRESETS:
+        raise ValueError(f"Unknown eval preset {name!r}; choose from {sorted(PRESETS)}")
+    return PRESETS[name]
+
+
 def preset_name(task: str | None) -> str | None:
     """`probe` for `split:probe`; None for a plain suite list."""
     if not task or not task.startswith("split:"):
         return None
     name = task.removeprefix("split:")
-    if name not in PRESETS:
-        raise ValueError(f"Unknown eval preset {name!r}; choose from {sorted(PRESETS)}")
+    preset(name)
     return name
+
+
+def label(preset_name: str | None, notext: bool) -> str:
+    """Results directory and W&B prefix of an eval."""
+    return (preset_name or "suites") + ("-notext" if notext else "")
 
 
 def first_suite(task: str) -> str:
@@ -115,7 +127,9 @@ def libero_language(suite: str, task_id: int) -> str:
 
 # ---------------------------------------------------------------- LeRobot hooks
 
-_state = {"preset": None, "installed": False}
+_state = {"preset": None, "installed": False, "tracker": None}
+RUN_ENV, STEP_ENV = "VLA_EVAL_RUN", "VLA_EVAL_STEP"
+"""Set by `vla-libero-eval-checkpoints` for the `lerobot-eval` it starts."""
 
 
 def make_env(stock, cfg, n_envs=1, use_async_envs=False):
@@ -151,10 +165,13 @@ def run_one(stock, task_group, task_id, env, *, policy, **kwargs):
 
 
 def eval_policy_all(stock, *args, policy, **kwargs):
-    """Run LeRobot's eval with the same precision, RNG and video cap on both paths,
-    then record the results."""
+    """Run LeRobot's eval with the same episodes, precision, RNG and video cap on both
+    paths, then record the results."""
     import torch
 
+    name = _state["preset"]
+    if name is not None:
+        kwargs["n_episodes"] = PRESETS[name].episodes
     kwargs["max_episodes_rendered"] = min(
         kwargs.get("max_episodes_rendered", 0), VIDEOS_PER_TASK
     )
@@ -163,9 +180,9 @@ def eval_policy_all(stock, *args, policy, **kwargs):
     if cuda:
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
-    trace = getattr(policy, "text_trace", None)
-    if trace is not None:
-        trace.clear()
+    text = getattr(policy.config, "text", False)
+    if text:
+        policy.text_trace = []  # filled only during an eval
     try:
         # Seeded apart from training, so evals are repeatable and leave its RNG alone.
         with torch.random.fork_rng(
@@ -179,31 +196,26 @@ def eval_policy_all(stock, *args, policy, **kwargs):
             ):
                 info = stock(*args, policy=policy, **kwargs)
     finally:
+        trace = policy.text_trace if text else []
+        if text:
+            policy.text_trace = None
         policy.reset()
         if cuda:
             torch.cuda.empty_cache()
     info["vla"] = {
-        "preset": _state["preset"],
-        "text_mode": text_mode(policy),
+        "preset": name,
+        "notext": text and not getattr(policy.config, "eval_text", True),
         "peak_gpu_gb": torch.cuda.max_memory_allocated() / 1e9 if cuda else 0.0,
-        "text": list(trace or []),
+        "text": trace,
     }
-    videos = kwargs.get("videos_dir")
-    if videos is not None:
-        record(info, Path(videos), policy)
+    record(info, kwargs.get("videos_dir"), policy)
     return info
 
 
-def text_mode(policy) -> str:
-    config = policy.config
-    if not getattr(config, "text", False):
-        return "none"
-    return "generate" if getattr(config, "eval_text", True) else "off"
-
-
 def setup() -> None:
-    """Register the policy and wrap LeRobot's eval functions in every imported LeRobot
-    script module. Idempotent."""
+    """Register the policy and wrap LeRobot's eval functions in the imported LeRobot
+    script modules (run `lerobot-eval`, not `python -m`, so its module is the imported
+    one). Idempotent."""
     import lerobot
 
     if lerobot.__version__ != LEROBOT_VERSION:
@@ -221,8 +233,11 @@ def setup() -> None:
 
     stock_eval = lerobot_eval.eval_policy_all
     lerobot_eval.run_one = partial(run_one, lerobot_eval.run_one)
-    for name in ("lerobot.scripts.lerobot_eval", "lerobot.scripts.lerobot_train"):
-        module = sys.modules.get(name)
+    for module_name in (
+        "lerobot.scripts.lerobot_eval",
+        "lerobot.scripts.lerobot_train",
+    ):
+        module = sys.modules.get(module_name)
         if module is None:
             continue
         module.make_env = partial(make_env, stock_make_env)
@@ -231,15 +246,6 @@ def setup() -> None:
 
 
 # ---------------------------------------------------------------- results
-
-
-def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    if n == 0:
-        return float("nan"), float("nan")
-    p = successes / n
-    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
-    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
-    return 100 * (centre - half), 100 * (centre + half)
 
 
 def mcnemar(gained: int, lost: int) -> float:
@@ -270,15 +276,11 @@ def episode_rows(info) -> list[dict]:
 
 
 def _stats(rows) -> dict:
-    n, wins = len(rows), sum(row["success"] for row in rows)
-    low, high = wilson(wins, n)
-    return {
-        "pc_success": 100 * wins / n if n else float("nan"),
-        "n_success": wins,
-        "n_episodes": n,
-        "ci95_low": low,
-        "ci95_high": high,
-    }
+    from lerobot.utils.eval_stats import success_summary
+
+    stats = success_summary([row["success"] for row in rows])
+    low, high = stats.pop("pc_success_ci95")  # W&B logs scalars only
+    return {**stats, "ci95_low": low, "ci95_high": high}
 
 
 def _key(row):
@@ -322,14 +324,14 @@ def summarize(info, rows, previous=None) -> dict:
 
 
 def first_episode_text(text) -> list[dict]:
-    """Each task's text from its first env, until that rollout ends."""
-    rows, last = [], {}
+    """Each task's text from its first env, until that rollout ends (its step resets)."""
+    rows, last, done = [], {}, set()
     for row in text:
         task = (row.get("group"), row.get("task_id"))
-        if row["env"] != 0 or last.get(task, -1) == float("inf"):
+        if row["env"] != 0 or task in done:
             continue
         if row["step"] < last.get(task, -1):
-            last[task] = float("inf")
+            done.add(task)
             continue
         last[task] = row["step"]
         rows.append(row)
@@ -344,30 +346,41 @@ def _read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
-def _context(videos: Path, policy) -> tuple[Path, Path, int] | None:
-    """(run dir, eval dir, step): training writes videos to <run>/eval/videos_step_<N>;
-    the CLI evaluates <run>/checkpoints/<N>/pretrained_model into <output_dir>."""
-    if videos.name.startswith("videos_step_"):
-        run = videos.parent.parent
-        return run, None, int(videos.name.removeprefix("videos_step_"))
-    pretrained = getattr(policy.config, "pretrained_path", None)
-    if pretrained is None or not Path(pretrained).parent.name.isdecimal():
+def _context(videos, policy) -> tuple[Path, int, Path | None] | None:
+    """(run dir, step, eval dir or None for the default) of an eval.
+
+    `vla-libero-eval-checkpoints` names them in the environment. Training writes
+    videos to <run>/eval/videos_step_<N>; a CLI eval of
+    <run>/checkpoints/<N>/pretrained_model writes to its output dir.
+    """
+    import os
+
+    if os.environ.get(RUN_ENV):
+        return Path(os.environ[RUN_ENV]), int(os.environ[STEP_ENV]), None
+    if videos is None:
         return None
-    pretrained = Path(pretrained)
-    return pretrained.parents[2], videos.parent, int(pretrained.parent.name)
+    videos = Path(videos)
+    if videos.name.startswith("videos_step_"):
+        return videos.parent.parent, int(videos.name.removeprefix("videos_step_")), None
+    pretrained = getattr(policy.config, "pretrained_path", None)
+    if pretrained is None:
+        return None
+    pretrained = Path(pretrained).resolve()  # checkpoints/last -> its step
+    if not pretrained.parent.name.isdecimal():
+        return None
+    return pretrained.parents[2], int(pretrained.parent.name), videos.parent
 
 
-def label(vla: dict) -> str:
-    preset = vla["preset"] or "suites"
-    return preset + ("-notext" if vla["text_mode"] == "off" else "")
-
-
-def record(info, videos: Path, policy) -> None:
+def record(info, videos, policy) -> None:
     context = _context(videos, policy)
     if context is None:
+        print(
+            "sim_eval: no run or step for this eval; results stay in LeRobot's output",
+            flush=True,
+        )
         return
-    run, directory, step = context
-    name = label(info["vla"])
+    run, step, directory = context
+    name = label(info["vla"]["preset"], info["vla"]["notext"])
     directory = directory or run / "eval" / name / f"step_{step:06d}"
     directory.mkdir(parents=True, exist_ok=True)
     rows = episode_rows(info)
@@ -382,16 +395,16 @@ def record(info, videos: Path, policy) -> None:
         "step": step,
         "metrics": summarize(info, rows, previous),
         "videos": {
-            f"{task['task_group']}_{task['task_id']}": task["metrics"]["video_paths"][0]
+            f"{task['task_group']}_{task['task_id']}_{i}": path
             for task in info["per_task"]
-            if task["metrics"].get("video_paths")
+            for i, path in enumerate(task["metrics"].get("video_paths") or [])
         },
         "checkpoint": str(getattr(policy.config, "pretrained_path", "") or ""),
         "logged": False,
     }
     _write_jsonl(directory / "episodes.jsonl", rows)
     _write_jsonl(directory / "text.jsonl", info["vla"]["text"])
-    (directory / "summary.json").write_text(json.dumps(summary, indent=2))
+    write_json(directory / "summary.json", summary)
     try:
         log(run, directory)
     except Exception as error:  # noqa: BLE001  Results are on disk; replay with --log-only.
@@ -400,12 +413,10 @@ def record(info, videos: Path, policy) -> None:
 
 # ---------------------------------------------------------------- W&B
 
-_tracker = {"get": None}
-
 
 def use_training_tracker(get_tracker) -> None:
     """In the training process, log through its own tracker."""
-    _tracker["get"] = get_tracker
+    _state["tracker"] = get_tracker
 
 
 def log(run: Path, directory: Path) -> bool:
@@ -429,7 +440,7 @@ def log(run: Path, directory: Path) -> bool:
         for task, path in summary["videos"].items()
         if Path(path).is_file()
     }
-    tracker = _tracker["get"]() if _tracker["get"] else None
+    tracker = _state["tracker"]() if _state["tracker"] else None
     if tracker is not None:
         tracker.log(values, update=step, videos=videos, tables=tables)
     else:
@@ -447,18 +458,18 @@ def log(run: Path, directory: Path) -> bool:
             return False
         import wandb
 
-        shared = live and state["mode"] == "online"
         wb = wandb.init(
             id=state["run_id"],
             project=state["project"],
             entity=state.get("entity"),
             resume="allow" if state["mode"] == "online" else None,
             dir=str(directory),
-            mode="shared" if shared else state["mode"],
+            # `live` implies shared mode: the training was started with it.
+            mode="shared" if live else state["mode"],
             settings=wandb.Settings(
-                x_primary=not shared,
+                x_primary=not live,
                 x_label=f"eval-{name}",
-                x_update_finish_state=not shared,
+                x_update_finish_state=not live,
             ),
         )
         wb.define_metric("train/update")
@@ -466,5 +477,5 @@ def log(run: Path, directory: Path) -> bool:
         wb.log(wandb_payload(wandb, values, step, videos, tables))
         wb.finish()
     summary["logged"] = True
-    (directory / "summary.json").write_text(json.dumps(summary, indent=2))
+    write_json(directory / "summary.json", summary)
     return True
