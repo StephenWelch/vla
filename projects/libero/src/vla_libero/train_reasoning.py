@@ -51,6 +51,8 @@ class Config:
     lr: float = 1e-4
     warmup_steps: int = 1000
     save_freq: int = 5000
+    keep_every: int = 20000
+    """Besides the latest two, keep checkpoints whose step is a multiple of this."""
     # Periodic simulator evaluation through LeRobot (0 disables it).
     rollout_eval_freq: int = 5000
     eval_suites: str = "libero_spatial,libero_object,libero_goal,libero_10,libero_90"
@@ -184,6 +186,31 @@ def install_eval_hygiene(trainer) -> None:
     trainer.eval_policy_all = wrapped
 
 
+def prune_checkpoints(directory: Path, keep_every: int, keep_last: int = 2) -> None:
+    """Delete numbered checkpoints except the latest `keep_last` and multiples of `keep_every`."""
+    import shutil
+
+    steps = sorted(
+        (int(path.name), path)
+        for path in directory.iterdir()
+        if path.is_dir() and not path.is_symlink() and path.name.isdecimal()
+    )
+    recent = {step for step, _ in steps[-keep_last:]}
+    for step, path in steps:
+        if step not in recent and not (keep_every > 0 and step % keep_every == 0):
+            shutil.rmtree(path)
+
+
+def install_checkpoint_retention(trainer, keep_every: int) -> None:
+    save = trainer.save_checkpoint
+
+    def wrapped(*args, checkpoint_dir, **kwargs):
+        save(*args, checkpoint_dir=checkpoint_dir, **kwargs)
+        prune_checkpoints(Path(checkpoint_dir).parent, keep_every)
+
+    trainer.save_checkpoint = wrapped
+
+
 def resume_args(config: Config) -> list[str]:
     saved = config.output / "checkpoints/last/pretrained_model/train_config.json"
     if not saved.is_file():
@@ -259,6 +286,7 @@ def main(argv=None):
     from lerobot.scripts import lerobot_train
 
     install_eval_hygiene(lerobot_train)
+    install_checkpoint_retention(lerobot_train, config.keep_every)
 
     get_tracker = install_native_logging(
         lerobot_train, {"wandb": asdict(config.wandb)}, record

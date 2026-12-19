@@ -50,6 +50,8 @@ class ReasoningSmolVLAConfig(SmolVLAConfig):
     vlm_float32: bool = True
     # Keep a frozen vision encoder in bf16 (it gets no optimizer updates).
     vision_bfloat16: bool = True
+    # Most images per vision-encoder call (history frames x cameras x batch are grouped).
+    vision_batch: int = 64
 
     def __post_init__(self):
         super().__post_init__()

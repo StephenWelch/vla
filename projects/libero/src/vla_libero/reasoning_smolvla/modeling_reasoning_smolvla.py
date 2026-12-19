@@ -260,8 +260,7 @@ class ReasoningFlowMatching(VLAFlowMatching):
                 images, img_masks, lang_tokens, lang_masks, state=state
             )
         model = self.vlm_with_expert
-        batch = images[0].shape[0]
-        encoded = iter(model.embed_image(torch.cat(images, dim=0)).split(batch, dim=0))
+        encoded = iter(self.encode_images(images))
         model.embed_image = lambda image: next(encoded)
         try:
             return super().embed_prefix(
@@ -269,6 +268,31 @@ class ReasoningFlowMatching(VLAFlowMatching):
             )
         finally:
             del model.embed_image
+
+    def encode_images(self, images):
+        """Per-image embeddings, from as few vision calls as `vision_batch` allows.
+
+        Consecutive images of one shape share a call of up to `vision_batch` images.
+        """
+        limit = max(self.config.vision_batch, images[0].shape[0])
+        out, group = [], []
+
+        def flush():
+            if group:
+                sizes = [image.shape[0] for image in group]
+                joined = self.vlm_with_expert.embed_image(torch.cat(group, dim=0))
+                out.extend(joined.split(sizes, dim=0))
+                group.clear()
+
+        for image in images:
+            count = sum(g.shape[0] for g in group)
+            if group and (
+                image.shape[1:] != group[0].shape[1:] or count + image.shape[0] > limit
+            ):
+                flush()
+            group.append(image)
+        flush()
+        return out
 
     # Suffix: noisy actions + time, plus the state when `state_to_expert`.
     def embed_suffix(self, noisy_actions, timestep):

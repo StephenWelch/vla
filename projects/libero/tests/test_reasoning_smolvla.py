@@ -511,3 +511,39 @@ def test_frozen_vision_encoder_is_bfloat16(tiny, tmp_path):
     assert vlm.vision_model.embeddings.patch_embedding.weight.dtype == torch.bfloat16
     assert next(vlm.connector.parameters()).dtype == torch.float32
     assert next(vlm.text_model.parameters()).dtype == torch.float32
+
+
+def test_vision_calls_group_by_shape_and_limit(tiny, tmp_path):
+    policy = modeling.ReasoningSmolVLAPolicy(
+        policy_config(tmp_path, vision_bfloat16=False, vision_batch=5)
+    ).eval()
+    calls = []
+    original = policy.model.vlm_with_expert.embed_image
+
+    def spy(image):
+        calls.append(tuple(image.shape))
+        return original(image)
+
+    policy.model.vlm_with_expert.embed_image = spy
+    images = [torch.rand(2, 3, 32, 32) for _ in range(3)] + [torch.rand(2, 3, 16, 16)]
+    with torch.no_grad():
+        out = policy.model.encode_images(images)
+        alone = [original(image) for image in images]
+    assert [c[0] for c in calls] == [4, 2, 2] and calls[-1][2] == 16
+    for a, b in zip(out, alone, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_checkpoint_retention_keeps_recent_and_milestones(tmp_path):
+    from vla_libero.train_reasoning import prune_checkpoints
+
+    for step in (5000, 10000, 15000, 20000, 25000, 30000, 35000):
+        (tmp_path / f"{step:06d}").mkdir()
+    (tmp_path / "last").symlink_to(tmp_path / "035000")
+    prune_checkpoints(tmp_path, keep_every=20000)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "020000",
+        "030000",
+        "035000",
+        "last",
+    ]
