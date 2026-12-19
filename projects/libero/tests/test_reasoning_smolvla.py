@@ -481,3 +481,33 @@ def test_eval_hygiene_resets_the_policy_and_keeps_results():
         "overall": 3
     }
     assert policy.resets == 1
+
+
+def test_batched_vision_matches_per_image_calls(tiny, tmp_path):
+    policy = modeling.ReasoningSmolVLAPolicy(
+        policy_config(tmp_path, vision_bfloat16=False)
+    ).eval()
+    data = batch()
+    images, masks = policy.prepare_images(data)
+    lang = (
+        data["observation.language.tokens"],
+        data["observation.language.attention_mask"],
+    )
+    state = policy.prepare_state(data)
+    model = policy.model
+    with torch.no_grad():
+        batched = model.embed_prefix(images, masks, *lang, state=state)
+        single = modeling.VLAFlowMatching.embed_prefix(
+            model, images, masks, *lang, state=state
+        )
+    assert "embed_image" not in vars(model.vlm_with_expert)
+    for a, b in zip(batched, single, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_frozen_vision_encoder_is_bfloat16(tiny, tmp_path):
+    policy = modeling.ReasoningSmolVLAPolicy(policy_config(tmp_path))
+    vlm = policy.model.vlm_with_expert.get_vlm_model()
+    assert vlm.vision_model.embeddings.patch_embedding.weight.dtype == torch.bfloat16
+    assert next(vlm.connector.parameters()).dtype == torch.float32
+    assert next(vlm.text_model.parameters()).dtype == torch.float32

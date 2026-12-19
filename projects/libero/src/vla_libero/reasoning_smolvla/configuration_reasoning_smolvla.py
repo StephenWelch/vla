@@ -48,6 +48,8 @@ class ReasoningSmolVLAConfig(SmolVLAConfig):
     sdpa: bool = True
     # Keep the VLM in float32 so AdamW updates are exact; run with bf16 autocast.
     vlm_float32: bool = True
+    # Keep a frozen vision encoder in bf16 (it gets no optimizer updates).
+    vision_bfloat16: bool = True
 
     def __post_init__(self):
         super().__post_init__()

@@ -98,6 +98,14 @@ class InsulatedSmolVLMWithExpert(SmolVLMWithExpertModel):
             return (args[0].detach(),)
         return None
 
+    def embed_image(self, image):
+        vlm = self.get_vlm_model()
+        hidden = vlm.vision_model(
+            pixel_values=image.to(dtype=vlm.vision_model.dtype)
+        ).last_hidden_state
+        # The vision tower may be bf16 while the trained connector stays fp32.
+        return vlm.connector(hidden.to(next(vlm.connector.parameters()).dtype))
+
     def get_attention_interface(self):
         return sdpa_attention if self.use_sdpa else self.eager_attention_forward
 
@@ -216,6 +224,9 @@ class ReasoningFlowMatching(VLAFlowMatching):
         super().__init__(config, rtc_processor=rtc_processor)
         if config.vlm_float32:
             self.vlm_with_expert.vlm.float()
+        if config.freeze_vision_encoder and config.vision_bfloat16:
+            # Frozen weights miss autocast's cast cache, so fp32 ones are re-cast on every call.
+            self.vlm_with_expert.get_vlm_model().vision_model.to(torch.bfloat16)
         InsulatedSmolVLMWithExpert.convert(
             self.vlm_with_expert,
             config.text and config.knowledge_insulation,
@@ -240,6 +251,24 @@ class ReasoningFlowMatching(VLAFlowMatching):
         start = tokenizer.bos_token_id
         self.start_id = start if start is not None else self.end_id
         self._state = None
+
+    def embed_prefix(self, images, img_masks, lang_tokens, lang_masks, state=None):
+        """SmolVLA's prefix, with every image of every frame and camera encoded in one
+        vision call instead of one call per image (launch-bound with 14 images)."""
+        if len(images) <= 1:
+            return super().embed_prefix(
+                images, img_masks, lang_tokens, lang_masks, state=state
+            )
+        model = self.vlm_with_expert
+        batch = images[0].shape[0]
+        encoded = iter(model.embed_image(torch.cat(images, dim=0)).split(batch, dim=0))
+        model.embed_image = lambda image: next(encoded)
+        try:
+            return super().embed_prefix(
+                images, img_masks, lang_tokens, lang_masks, state=state
+            )
+        finally:
+            del model.embed_image
 
     # Suffix: noisy actions + time, plus the state when `state_to_expert`.
     def embed_suffix(self, noisy_actions, timestep):
