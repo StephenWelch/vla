@@ -11,13 +11,17 @@ history_frames: 6
 history_stride: 10
 # Expert samples per VLM pass (same in both runs so they compare fairly).
 flow_samples: 4
-steps: 30000
+# 1.28M samples, like SmolVLA's LIBERO fine-tune recipe (20k updates of 64).
+# Steps, warmup and save/eval frequencies count micro-batches of batch_size.
+steps: 160000
 batch_size: 8
-gradient_accumulation: 4
+gradient_accumulation: 8
+warmup_steps: 8000
+save_freq: 20000
 workers: 8
-# Simulator evals every 5k micro-batches: tasks 0, 4, 8 of the 4 trained suites (unseen
+# Simulator evals every 20k micro-batches (2.5k updates): tasks 0, 4, 8 of the 4 trained suites (unseen
 # start states) and of libero_90 (unseen tasks), 4 benchmark start states each.
-rollout_eval_freq: 5000
+rollout_eval_freq: 20000
 eval_task_ids: [0, 4, 8]
 eval_episodes: 4
 wandb:
