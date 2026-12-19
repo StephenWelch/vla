@@ -9,6 +9,7 @@ description = "Single-task LIBERO training and held-out demonstration evaluation
 requires-python = ">=3.12,<3.14"
 dependencies = [
   "vla-tools",
+  "lerobot_policy_reasoning_smolvla",
   "lerobot[libero,training,evaluation]==0.7.1",
   "hf-libero==0.1.6",
   "mujoco==3.3.7",
@@ -23,12 +24,14 @@ dev = ["pytest>=8,<10", "ruff>=0.12"]
 vla-libero-train = "vla_libero.train:main"
 vla-libero-eval-validation = "vla_libero.evaluate_validation:main"
 vla-libero-train-reasoning = "vla_libero.train_reasoning:main"
+vla-libero-eval-checkpoints = "vla_libero.eval_checkpoints:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/vla_libero"]
 
 [tool.uv.sources]
 vla-tools = { path = "../../packages/vla-tools", editable = true }
+lerobot_policy_reasoning_smolvla = { path = "plugin", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

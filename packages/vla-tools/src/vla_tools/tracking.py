@@ -23,6 +23,34 @@ class WandbConfig:
     group: str | None = None
     name: str | None = None
     tags: list[str] = field(default_factory=list)
+    shared: bool = False
+    """Start the run in W&B shared mode, so other processes (CLI evals) can log into it
+    while it runs; metrics then follow their custom step axes, not W&B's step."""
+
+
+def wandb_payload(wandb, values, update=None, videos=None, tables=None) -> dict:
+    """One `run.log` payload: flattened scalars, `train/update`, videos and tables."""
+    payload = scalars(values)
+    if update is not None:
+        payload["train/update"] = update
+    for name, path in (videos or {}).items():
+        payload[name] = wandb.Video(str(path), format="mp4")
+    for name, rows in (tables or {}).items():
+        if rows:
+            columns = sorted({key for row in rows for key in row})
+            payload[name] = wandb.Table(
+                columns=columns,
+                data=[
+                    [
+                        json.dumps(row.get(key), default=str)
+                        if isinstance(row.get(key), (dict, list))
+                        else row.get(key)
+                        for key in columns
+                    ]
+                    for row in rows
+                ],
+            )
+    return payload
 
 
 def write_json(path, value):
@@ -115,12 +143,17 @@ class Tracker:
             "config": metadata or {},
             "save_code": False,
         }
+        shared = config.shared and mode == "online"
         try:
             self.run = wandb.init(
                 **arguments,
-                mode=mode,
+                mode="shared" if shared else mode,
                 resume="allow" if resume and mode == "online" else None,
-                settings=wandb.Settings(api_key=key, init_timeout=15),
+                settings=wandb.Settings(
+                    api_key=key,
+                    init_timeout=15,
+                    **({"x_primary": True, "x_label": job_type} if shared else {}),
+                ),
             )
         except (wandb.errors.CommError, wandb.errors.UsageError) as error:
             if mode != "online":
@@ -130,6 +163,10 @@ class Tracker:
                 f"Online initialization failed ({type(error).__name__})",
             )
             self.run = wandb.init(**arguments, mode="offline")
+            shared = False
+        if config.shared:
+            # Training-time evals, in-loop or from other processes, share its update axis.
+            self.run.define_metric("eval/*", step_metric="train/update")
         self.event = max(previous.get("last_event", -1) + 1, self.run.step)
         self.run.define_metric("train/update")
         self.run.define_metric("train/*", step_metric="train/update")
@@ -144,6 +181,7 @@ class Tracker:
             "entity": self.run.entity,
             "group": config.group,
             "mode": mode,
+            "shared": shared,
             "url": self.run.get_url() if mode == "online" else None,
             "status": "running",
             "last_event": self.event - 1,
@@ -164,28 +202,11 @@ class Tracker:
     def log(self, values, update=None, videos=None, tables=None, reports=()):
         if not self.run:
             return
-        payload = scalars(values)
-        if update is not None:
-            payload["train/update"] = update
-        for name, path in (videos or {}).items():
-            payload[name] = self.wandb.Video(str(path), format="mp4")
-        for name, rows in (tables or {}).items():
-            if rows:
-                columns = sorted({key for row in rows for key in row})
-                payload[name] = self.wandb.Table(
-                    columns=columns,
-                    data=[
-                        [
-                            json.dumps(row.get(key), default=str)
-                            if isinstance(row.get(key), (dict, list))
-                            else row.get(key)
-                            for key in columns
-                        ]
-                        for row in rows
-                    ],
-                )
+        payload = wandb_payload(self.wandb, values, update, videos, tables)
         if payload:
-            self.run.log(payload, step=self.event)
+            # Shared mode ignores W&B's step; every metric has a custom axis.
+            step = None if self.state.get("shared") else self.event
+            self.run.log(payload, step=step)
             self.state["last_event"] = self.event
             self.event += 1
         paths = [Path(path) for path in reports if Path(path).is_file()]

@@ -20,11 +20,11 @@ warmup_steps: 8000
 save_freq: 5000
 keep_every: 20000
 workers: 8
-# Simulator evals every 20k micro-batches (2.5k updates): tasks 0, 4, 8 of the 4 trained suites (unseen
-# start states) and of libero_90 (unseen tasks), 4 benchmark start states each.
+# Simulator evals every 20k micro-batches (2.5k updates) on the probe split (vla_libero.sim_eval):
+# tasks 0, 4, 8 of the 4 trained suites and 5 held-out libero_90 tasks, 4 benchmark start states each.
+# Score saved checkpoints with vla-libero-eval-checkpoints (lerobot-eval, same code path).
 rollout_eval_freq: 20000
-eval_task_ids: [0, 4, 8]
-eval_episodes: 4
+eval_preset: probe
 wandb:
   enable: true
   project: vla-libero

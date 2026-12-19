@@ -5,10 +5,10 @@ one optimizer update is `gradient_accumulation` steps.
 
 Every `rollout_eval_freq` steps LeRobot's own env evaluation (`env_eval_freq` with
 `lerobot_eval.eval_policy_all`) runs the policy in the LIBERO simulator, from the
-benchmark's fixed start states, on `eval_suites` x `eval_task_ids`, and logs success
-to W&B under `eval/`, overall and per suite. The four trained suites test unseen start
-states of seen tasks; `libero_90` tests tasks absent from training. A resumed run keeps
-its saved eval settings.
+benchmark's fixed start states, on the `eval_preset` split (see `sim_eval`), the same
+code path `lerobot-eval --env.task=split:<preset>` runs on saved checkpoints. Results
+go to W&B under `eval/<preset>/` and to `<output>/eval/<preset>/step_<N>/`. A resumed
+run keeps its saved eval settings.
 
 Two recipes share this entry point:
 - actions only (`text: false`): 32 VLM layers and frame history, stock SmolVLA losses;
@@ -28,6 +28,9 @@ from vla_tools.config import parse_args
 from vla_tools.native import require_lerobot
 from vla_tools.policy import runtime_environment
 from vla_tools.tracking import WandbConfig, install_native_logging, write_json
+
+from vla_libero import sim_eval
+from vla_libero.sim_eval import first_suite, preset_name
 
 
 @dataclass
@@ -55,11 +58,8 @@ class Config:
     """Besides the latest two, keep checkpoints whose step is a multiple of this."""
     # Periodic simulator evaluation through LeRobot (0 disables it).
     rollout_eval_freq: int = 5000
-    eval_suites: str = "libero_spatial,libero_object,libero_goal,libero_10,libero_90"
-    eval_task_ids: list[int] | None = field(default_factory=lambda: [0, 4, 8])
-    """Task ids evaluated in every suite; None evaluates every task."""
-    eval_episodes: int = 4
-    """Episodes per task, each from its own benchmark start state."""
+    eval_preset: str = "probe"
+    """A `sim_eval.PRESETS` split; its episode count is used."""
     eval_envs: int = 2
     """Parallel simulator processes per task."""
     eval_max_episode_steps: int | None = None
@@ -70,7 +70,7 @@ class Config:
     dry_run: bool = False
     overrides: dict[str, str] = field(default_factory=dict)
     wandb: WandbConfig = field(
-        default_factory=lambda: WandbConfig(project="vla-libero")
+        default_factory=lambda: WandbConfig(project="vla-libero", shared=True)
     )
 
 
@@ -83,8 +83,9 @@ def native_args(config: Config) -> list[str]:
             "text: true needs stage-1 records (episode_*.json) in "
             f"text_annotations={config.text_annotations}"
         )
-    if config.rollout_eval_freq < 0 or min(config.eval_episodes, config.eval_envs) < 1:
+    if config.rollout_eval_freq < 0 or config.eval_envs < 1:
         raise ValueError("Eval budgets must be positive (rollout_eval_freq 0 disables)")
+    episodes = sim_eval.preset(config.eval_preset).episodes
     values = {
         "policy.type": "reasoning_smolvla",
         "policy.device": config.device,
@@ -117,14 +118,13 @@ def native_args(config: Config) -> list[str]:
         values.update(
             {
                 "env.type": "libero",
-                "env.task": config.eval_suites,
-                "env.task_ids": config.eval_task_ids,
+                "env.task": f"split:{config.eval_preset}",
                 "env.control_mode": "relative",
                 "env.observation_height": 256,
                 "env.observation_width": 256,
                 "env.max_parallel_tasks": 1,
-                "eval.n_episodes": config.eval_episodes,
-                "eval.batch_size": min(config.eval_envs, config.eval_episodes),
+                "eval.n_episodes": episodes,
+                "eval.batch_size": min(config.eval_envs, episodes),
                 "eval.use_async_envs": config.eval_envs > 1,
                 "eval.max_episode_steps": config.eval_max_episode_steps,
             }
@@ -167,25 +167,6 @@ def preflight_libero(suite: str) -> None:
         close_envs(envs)
 
 
-def install_eval_hygiene(trainer) -> None:
-    """Free cached GPU memory around each eval and drop the rollout's frame history."""
-    import torch
-
-    evaluate = trainer.eval_policy_all
-
-    def wrapped(*args, policy, **kwargs):
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        try:
-            return evaluate(*args, policy=policy, **kwargs)
-        finally:
-            policy.reset()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-
-    trainer.eval_policy_all = wrapped
-
-
 def prune_checkpoints(
     directory: Path, current: Path, keep_every: int, keep_last: int = 2
 ) -> None:
@@ -225,6 +206,21 @@ def install_checkpoint_retention(trainer, keep_every: int) -> None:
     trainer.save_checkpoint = wrapped
 
 
+def dataset_instructions(root: Path) -> list[str]:
+    from lerobot.datasets.io_utils import load_tasks
+
+    return [str(task) for task in load_tasks(root).index]
+
+
+def check_heldout(root: Path) -> None:
+    """Refuse held-out splits whose instructions the training data contains."""
+    leaks = sim_eval.heldout_instruction_leaks(
+        dataset_instructions(root.resolve()), sim_eval.libero_language
+    )
+    if leaks:
+        raise ValueError(f"Held-out eval tasks appear in the training data: {leaks}")
+
+
 def resume_args(config: Config) -> list[str]:
     saved = config.output / "checkpoints/last/pretrained_model/train_config.json"
     if not saved.is_file():
@@ -258,7 +254,11 @@ def main(argv=None):
     env = (
         saved_train_config(config).get("env")
         if config.resume
-        else ({"task": config.eval_suites} if config.rollout_eval_freq > 0 else None)
+        else (
+            {"task": f"split:{config.eval_preset}"}
+            if config.rollout_eval_freq > 0
+            else None
+        )
     )
     if env:
         if sys.platform != "linux":
@@ -267,8 +267,9 @@ def main(argv=None):
         from vla_libero.train import configure_libero_paths
 
         configure_libero_paths(config.assets, config.cache)
-        preflight_libero(env["task"].split(",")[0].strip())
-    import vla_libero.reasoning_smolvla  # noqa: F401  registers the policy type
+        preflight_libero(first_suite(env["task"]))
+        if preset_name(env["task"]):
+            check_heldout(config.dataset_root)
 
     root = config.dataset_root.resolve()
     info = json.loads((root / "meta/info.json").read_text())
@@ -306,12 +307,13 @@ def main(argv=None):
     write_json(record_path, record)
     from lerobot.scripts import lerobot_train
 
-    install_eval_hygiene(lerobot_train)
+    sim_eval.setup()
     install_checkpoint_retention(lerobot_train, config.keep_every)
 
     get_tracker = install_native_logging(
         lerobot_train, {"wandb": asdict(config.wandb)}, record
     )
+    sim_eval.use_training_tracker(get_tracker)
     failed = True
     try:
         sys.argv = [sys.argv[0], *args]
