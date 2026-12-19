@@ -6,9 +6,9 @@ the card, spills training into shared memory and the run crawls or takes WSL dow
 memory used outside this process grows past `foreign_gb` above its warmup baseline.
 `install_preemption` makes LeRobot's loop save a full checkpoint at the next
 optimizer-update boundary and exit with `PREEMPTED`; `vla_libero.supervise` waits for
-the GPU and resumes. A CUDA out-of-memory error in a training step saves at once from
-the last complete update. SIGINT/SIGTERM also save first, then exit with `STOPPED`,
-which the supervisor does not resume.
+the GPU and resumes. A CUDA out-of-memory error in a training step skips that
+micro-batch and exits the same way with `OUT_OF_MEMORY`. SIGINT/SIGTERM also save
+first, then exit with `STOPPED`, which the supervisor does not resume.
 """
 
 import logging
@@ -20,6 +20,7 @@ import time
 
 LOGGER = logging.getLogger(__name__)
 PREEMPTED = 75  # EX_TEMPFAIL: try again later.
+OUT_OF_MEMORY = 76  # Our own OOM: retried, but only a few times in a row.
 STOPPED = 130  # Stopped on request: do not resume automatically.
 GIB = 1024**3
 
@@ -61,8 +62,10 @@ class GpuWatcher:
 
     Foreign memory is device use minus this process's reserved memory; the baseline,
     the most seen during `warmup_s`, absorbs our CUDA context and anything already
-    running. `trigger` can also be called directly (OOM, signals); an `urgent` trigger
-    saves at the next step instead of the next update boundary.
+    running. It fires after `patience` polls in a row over the limit, since device and
+    allocator memory are read at slightly different moments. `pause` holds it while
+    this process itself uses non-PyTorch VRAM (EGL rollouts). `trigger` can also be
+    called directly (OOM, signals); a stop request overrides a preemption.
     """
 
     def __init__(
@@ -73,6 +76,7 @@ class GpuWatcher:
         read=device_memory,
         own=own_memory,
         clock=time.monotonic,
+        patience=3,
     ):
         self.limit = foreign_gb * GIB
         self.interval = interval_s
@@ -83,11 +87,15 @@ class GpuWatcher:
         self.baseline = None
         self.reason = None
         self.code = PREEMPTED
-        self.urgent = False
+        self.patience = patience
+        self.over = 0
+        self.paused = False
         self.event = threading.Event()
         self._stop = threading.Event()
 
     def poll(self) -> bool:
+        if self.paused:
+            return self.event.is_set()
         used, _ = self.read()
         foreign = used - self.own()
         if self.baseline is None or self.clock() < self.warm_until:
@@ -96,19 +104,29 @@ class GpuWatcher:
             self.baseline = (
                 foreign if self.baseline is None else max(self.baseline, foreign)
             )
-        elif foreign - self.baseline > self.limit:
-            self.trigger(
-                f"{(foreign - self.baseline) / GIB:.1f} GB of GPU memory taken by "
-                "another process"
-            )
+        else:
+            self.over = self.over + 1 if foreign - self.baseline > self.limit else 0
+            if self.over >= self.patience:
+                self.trigger(
+                    f"{(foreign - self.baseline) / GIB:.1f} GB of GPU memory taken by "
+                    "another process"
+                )
         return self.event.is_set()
 
-    def trigger(self, reason: str, code: int = PREEMPTED, urgent: bool = False):
-        self.urgent = self.urgent or urgent
-        if not self.event.is_set():
+    def trigger(self, reason: str, code: int = PREEMPTED):
+        if not self.event.is_set() or code == STOPPED:
             self.reason, self.code = reason, code
             LOGGER.warning("Checkpointing and exiting: %s", reason)
             self.event.set()
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self, settle_s: float = 60.0) -> None:
+        """Unpause; re-baseline (max) while non-PyTorch memory from the pause settles."""
+        self.over = 0
+        self.warm_until = self.clock() + settle_s
+        self.paused = False
 
     def run(self) -> None:
         while not self._stop.is_set() and not self.event.is_set():
@@ -136,8 +154,8 @@ class Preempted(SystemExit):
 def install_preemption(trainer, watcher: GpuWatcher, accumulation: int) -> None:
     """Make lerobot_train checkpoint and exit once `watcher` fires.
 
-    Steps count micro-batches; a non-urgent save waits for `step % accumulation == 0`
-    so the resumed run's updates stay aligned with the original's.
+    Steps count micro-batches; saves wait for `step % accumulation == 0` so the resumed
+    run's updates stay aligned with the original's.
     """
     import torch
 
@@ -146,7 +164,7 @@ def install_preemption(trainer, watcher: GpuWatcher, accumulation: int) -> None:
     update_policy = trainer.update_policy
 
     def save_now(step, save_freq, total_steps):
-        if watcher.event.is_set() and (watcher.urgent or step % accumulation == 0):
+        if watcher.event.is_set() and step % accumulation == 0:
             return True
         return should_save(step, save_freq, total_steps)
 
@@ -163,9 +181,14 @@ def install_preemption(trainer, watcher: GpuWatcher, accumulation: int) -> None:
         except torch.cuda.OutOfMemoryError:
             pass
         # Outside the handler, so the failed step's frames (and activations) are freed.
+        # Skip the micro-batch: drop its partial gradients but keep the LR schedule in
+        # step; the update at the boundary uses the micro-batches that fit.
         optimizer.zero_grad(set_to_none=True)
+        if kwargs.get("lr_scheduler") is not None:
+            kwargs["lr_scheduler"].step()
         torch.cuda.empty_cache()
-        watcher.trigger("CUDA out of memory in a training step", urgent=True)
+        if not watcher.event.is_set():
+            watcher.trigger("CUDA out of memory in a training step", OUT_OF_MEMORY)
         return train_tracker, {}
 
     trainer.should_save_checkpoint = save_now
@@ -193,6 +216,16 @@ def start_preemption(trainer, config) -> GpuWatcher:
     ).start()
     install_preemption(trainer, watcher, config.gradient_accumulation)
     install_stop_signals(watcher)
+    evaluate = trainer.eval_policy_all
+
+    def paused_eval(*args, **kwargs):
+        watcher.pause()  # EGL rollouts allocate VRAM outside PyTorch.
+        try:
+            return evaluate(*args, **kwargs)
+        finally:
+            watcher.resume()
+
+    trainer.eval_policy_all = paused_eval
     return watcher
 
 

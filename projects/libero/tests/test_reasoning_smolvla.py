@@ -582,6 +582,7 @@ def test_gpu_watcher_ignores_own_memory_and_warmup():
         read=lambda: (used[0], 32 * GIB),
         own=lambda: own[0],
         clock=lambda: now[0],
+        patience=2,
     )
     assert not watcher.poll()  # baseline: 2 GB foreign
     used[0] += GIB  # our cuBLAS workspace appears during warmup
@@ -590,14 +591,23 @@ def test_gpu_watcher_ignores_own_memory_and_warmup():
     used[0] += 4 * GIB
     own[0] += 4 * GIB  # training grows its own cache
     assert not watcher.poll()
+    watcher.pause()  # our own EGL rollouts do not count
+    used[0] += 5 * GIB
+    assert not watcher.poll()
+    used[0] -= 5 * GIB
+    watcher.resume(settle_s=5)
+    assert not watcher.poll()
+    now[0] = 30
     used[0] += 2.5 * GIB  # a game arrives
+    assert not watcher.poll()  # one reading over the limit is not enough
     assert watcher.poll() and "2.5 GB" in watcher.reason
 
 
 def test_preemption_saves_at_the_next_update_boundary_and_exits():
     import torch
     from vla_libero.preemption import (
-        PREEMPTED,
+        OUT_OF_MEMORY,
+        STOPPED,
         GpuWatcher,
         Preempted,
         install_preemption,
@@ -617,44 +627,55 @@ def test_preemption_saves_at_the_next_update_boundary_and_exits():
     watcher = GpuWatcher(1.0, read=lambda: (0, 1), own=lambda: 0)
     install_preemption(trainer, watcher, accumulation=4)
     assert not trainer.should_save_checkpoint(6, 1000, 10_000)
-    watcher.trigger("game")
-    assert not trainer.should_save_checkpoint(6, 1000, 10_000)  # mid-update
-    assert trainer.should_save_checkpoint(8, 1000, 10_000)
     model = torch.nn.Linear(2, 1)
     model(torch.ones(1, 2)).sum().backward()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    assert trainer.update_policy("t", model, "oom", optimizer) == ("t", {})
-    assert model.weight.grad is None and watcher.event.is_set()
-    assert trainer.should_save_checkpoint(6, 1000, 10_000)  # an OOM saves at once
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, 1)
+    result = trainer.update_policy("t", model, "oom", optimizer, lr_scheduler=scheduler)
+    assert result == ("t", {})
+    assert model.weight.grad is None and scheduler.last_epoch == 1
+    assert watcher.code == OUT_OF_MEMORY
+    assert not trainer.should_save_checkpoint(6, 1000, 10_000)  # mid-update
+    assert trainer.should_save_checkpoint(8, 1000, 10_000)
+    watcher.trigger("stopped by SIGINT", STOPPED)  # a stop request wins
     with pytest.raises(Preempted) as stop:
         trainer.update_last_checkpoint("ckpt/000008")
-    assert stop.value.code == PREEMPTED and marked == ["ckpt/000008"]
+    assert stop.value.code == STOPPED and marked == ["ckpt/000008"]
 
 
 def test_supervisor_resumes_after_preemption_and_stops_on_stalls(tmp_path):
     from vla_libero import supervise
-    from vla_libero.preemption import PREEMPTED
+    from vla_libero.preemption import OUT_OF_MEMORY, PREEMPTED
 
     output = tmp_path / "run"
     checkpoints = output / "checkpoints"
-    calls = []
 
-    def run(command):
-        calls.append(command)
-        step = 5000 * len(calls)
+    def save(step):
         saved = checkpoints / f"{step:06d}/pretrained_model/train_config.json"
         saved.parent.mkdir(parents=True, exist_ok=True)
         saved.write_text("{}")
         last = checkpoints / "last"
         if last.is_symlink():
             last.unlink()
-        last.symlink_to(checkpoints / f"{step:06d}")
+        last.symlink_to(saved.parents[1])
+
+    calls = []
+
+    def run(command):
+        calls.append(command)
+        save(5000 * len(calls))
         return PREEMPTED if len(calls) < 3 else 0
 
     argv = ["--output", str(output), "--no-text"]
     assert supervise.main(argv, run=run, wait=lambda *a: None) == 0
     assert "--resume" not in calls[0] and calls[1][-1] == "--resume"
 
+    # An existing run is not resumed unless asked: train_reasoning refuses it.
+    fresh = []
+    supervise.main(argv, run=lambda c: fresh.append(c) or 1, wait=lambda *a: None)
+    assert "--resume" not in fresh[0]
+
+    argv = [*argv, "--resume"]
     stuck = []
     code = supervise.main(
         argv,
@@ -662,6 +683,16 @@ def test_supervisor_resumes_after_preemption_and_stops_on_stalls(tmp_path):
         wait=lambda *a: None,
     )
     assert code == PREEMPTED and len(stuck) == 3
+
+    ooms = []
+
+    def oom(command):
+        ooms.append(command)
+        save(20000 + 8 * len(ooms))
+        return OUT_OF_MEMORY
+
+    assert supervise.main(argv, run=oom, wait=lambda *a: None) == OUT_OF_MEMORY
+    assert len(ooms) == 3  # new checkpoints, but every exit was an OOM
 
 
 def test_stop_signal_checkpoints_and_is_not_resumed():
@@ -676,7 +707,7 @@ def test_stop_signal_checkpoints_and_is_not_resumed():
         install_stop_signals(watcher)
         os.kill(os.getpid(), signal.SIGTERM)
         assert watcher.event.is_set() and watcher.code == STOPPED
-        assert "SIGTERM" in watcher.reason and not watcher.urgent
+        assert "SIGTERM" in watcher.reason
     finally:
         signal.signal(signal.SIGINT, previous[0])
         signal.signal(signal.SIGTERM, previous[1])

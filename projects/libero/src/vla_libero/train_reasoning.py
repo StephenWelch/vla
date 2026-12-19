@@ -29,7 +29,12 @@ from vla_tools.native import require_lerobot
 from vla_tools.policy import runtime_environment
 from vla_tools.tracking import WandbConfig, install_native_logging, write_json
 
-from vla_libero.preemption import PREEMPTED, Preempted, start_preemption
+from vla_libero.preemption import (
+    OUT_OF_MEMORY,
+    PREEMPTED,
+    Preempted,
+    start_preemption,
+)
 
 
 @dataclass
@@ -56,11 +61,11 @@ class Config:
     keep_every: int = 20000
     """Besides the latest two, keep checkpoints whose step is a multiple of this."""
     # Checkpoint and exit (code 75) when other processes take this much more GPU memory
-    # than at start, or on a CUDA OOM; 0 disables. vla-libero-train-supervised resumes.
+    # than at start (0 disables), or 76 on a CUDA OOM; vla-libero-train-supervised resumes.
     preempt_foreign_gb: float = 3.0
     gpu_memory_source: str = "torch"
     """How to read device memory: "torch" (cudaMemGetInfo) or "nvidia-smi"."""
-    resume_free_gb: float = 31.0
+    resume_free_gb: float = 30.0
     """Free GPU memory the supervisor waits for before each (re)start."""
     max_stalls: int = 3
     # Periodic simulator evaluation through LeRobot (0 disables it).
@@ -330,7 +335,9 @@ def main(argv=None):
         lerobot_train.train()
         status = "complete"
     except Preempted as stop:
-        status = "preempted" if stop.code == PREEMPTED else "stopped"
+        status = {PREEMPTED: "preempted", OUT_OF_MEMORY: "out_of_memory"}.get(
+            stop.code, "stopped"
+        )
         record["preemptions"] = [*record.get("preemptions", []), stop.reason]
         raise
     finally:
