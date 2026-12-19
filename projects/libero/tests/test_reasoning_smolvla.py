@@ -481,3 +481,91 @@ def test_eval_hygiene_resets_the_policy_and_keeps_results():
         "overall": 3
     }
     assert policy.resets == 1
+
+
+def test_batched_vision_matches_per_image_calls(tiny, tmp_path):
+    policy = modeling.ReasoningSmolVLAPolicy(
+        policy_config(tmp_path, vision_bfloat16=False)
+    ).eval()
+    data = batch()
+    images, masks = policy.prepare_images(data)
+    lang = (
+        data["observation.language.tokens"],
+        data["observation.language.attention_mask"],
+    )
+    state = policy.prepare_state(data)
+    model = policy.model
+    with torch.no_grad():
+        batched = model.embed_prefix(images, masks, *lang, state=state)
+        single = modeling.VLAFlowMatching.embed_prefix(
+            model, images, masks, *lang, state=state
+        )
+    assert "embed_image" not in vars(model.vlm_with_expert)
+    for a, b in zip(batched, single, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_frozen_vision_encoder_is_bfloat16(tiny, tmp_path):
+    policy = modeling.ReasoningSmolVLAPolicy(policy_config(tmp_path))
+    vlm = policy.model.vlm_with_expert.get_vlm_model()
+    assert vlm.vision_model.embeddings.patch_embedding.weight.dtype == torch.bfloat16
+    assert next(vlm.connector.parameters()).dtype == torch.float32
+    assert next(vlm.text_model.parameters()).dtype == torch.float32
+
+
+def test_vision_calls_group_by_shape_and_limit(tiny, tmp_path):
+    policy = modeling.ReasoningSmolVLAPolicy(
+        policy_config(tmp_path, vision_bfloat16=False, vision_batch=5)
+    ).eval()
+    calls = []
+    original = policy.model.vlm_with_expert.embed_image
+
+    def spy(image):
+        calls.append(tuple(image.shape))
+        return original(image)
+
+    policy.model.vlm_with_expert.embed_image = spy
+    images = [torch.rand(2, 3, 32, 32) for _ in range(3)] + [torch.rand(2, 3, 16, 16)]
+    with torch.no_grad():
+        out = policy.model.encode_images(images)
+        alone = [original(image) for image in images]
+    assert [c[0] for c in calls] == [4, 2, 2] and calls[-1][2] == 16
+    for a, b in zip(out, alone, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_checkpoint_retention_keeps_recent_and_milestones(tmp_path):
+    from vla_libero.train_reasoning import prune_checkpoints
+
+    for step in (5000, 10000, 15000, 20000, 25000, 30000, 35000):
+        (tmp_path / f"{step:06d}").mkdir()
+    (tmp_path / "last").symlink_to(tmp_path / "035000")
+    prune_checkpoints(tmp_path, tmp_path / "035000", keep_every=20000)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "020000",
+        "030000",
+        "035000",
+        "last",
+    ]
+    # A rewound run keeps the checkpoint it just wrote and the abandoned later ones.
+    (tmp_path / "025000").mkdir()
+    (tmp_path / "last").unlink()
+    (tmp_path / "last").symlink_to(tmp_path / "025000")
+    prune_checkpoints(tmp_path, tmp_path / "025000", keep_every=20000)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "020000",
+        "025000",
+        "030000",
+        "035000",
+        "last",
+    ]
+
+
+def test_resume_can_extend_the_run(tmp_path):
+    from vla_libero.train_reasoning import Config, resume_args
+
+    saved = tmp_path / "out/checkpoints/last/pretrained_model/train_config.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text("{}")
+    args = resume_args(Config(output=tmp_path / "out", steps=60, save_freq=20))
+    assert "--resume=true" in args and "--steps=60" in args and "--save_freq=20" in args

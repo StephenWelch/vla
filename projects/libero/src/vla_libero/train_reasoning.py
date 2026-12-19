@@ -51,6 +51,8 @@ class Config:
     lr: float = 1e-4
     warmup_steps: int = 1000
     save_freq: int = 5000
+    keep_every: int = 20000
+    """Besides the latest two, keep checkpoints whose step is a multiple of this."""
     # Periodic simulator evaluation through LeRobot (0 disables it).
     rollout_eval_freq: int = 5000
     eval_suites: str = "libero_spatial,libero_object,libero_goal,libero_10,libero_90"
@@ -184,11 +186,57 @@ def install_eval_hygiene(trainer) -> None:
     trainer.eval_policy_all = wrapped
 
 
+def prune_checkpoints(
+    directory: Path, current: Path, keep_every: int, keep_last: int = 2
+) -> None:
+    """Delete numbered checkpoints except `current`, `last`'s target, the latest
+    `keep_last` at or below `current`, multiples of `keep_every`, and anything above `current`."""
+    import shutil
+
+    now = int(current.name)
+    steps = sorted(
+        (int(path.name), path)
+        for path in directory.iterdir()
+        if path.is_dir() and not path.is_symlink() and path.name.isdecimal()
+    )
+    keep = {step for step, _ in [s for s in steps if s[0] <= now][-keep_last:]}
+    keep.add(now)
+    last = directory / "last"
+    if last.is_symlink() and last.resolve().name.isdecimal():
+        keep.add(int(last.resolve().name))
+    for step, path in steps:
+        if step > now:
+            continue  # Another branch of the run (after a rewind): never ours to delete.
+        if step not in keep and not (keep_every > 0 and step % keep_every == 0):
+            shutil.rmtree(path)
+
+
+def install_checkpoint_retention(trainer, keep_every: int) -> None:
+    save = trainer.save_checkpoint
+
+    def wrapped(*args, checkpoint_dir, **kwargs):
+        save(*args, checkpoint_dir=checkpoint_dir, **kwargs)
+        from lerobot.distributed.utils import is_main_process
+
+        if is_main_process():
+            path = Path(checkpoint_dir)
+            prune_checkpoints(path.parent, path, keep_every)
+
+    trainer.save_checkpoint = wrapped
+
+
 def resume_args(config: Config) -> list[str]:
     saved = config.output / "checkpoints/last/pretrained_model/train_config.json"
     if not saved.is_file():
         raise FileNotFoundError(f"No checkpoint to resume: {saved}")
-    return [f"--config_path={saved.resolve()}", "--resume=true"]
+    # The length and checkpoint cadence may change on resume (to extend a run); everything
+    # else, the LR schedule included, follows the saved run.
+    return [
+        f"--config_path={saved.resolve()}",
+        "--resume=true",
+        f"--steps={config.steps}",
+        f"--save_freq={config.save_freq}",
+    ]
 
 
 def main(argv=None):
@@ -259,6 +307,7 @@ def main(argv=None):
     from lerobot.scripts import lerobot_train
 
     install_eval_hygiene(lerobot_train)
+    install_checkpoint_retention(lerobot_train, config.keep_every)
 
     get_tracker = install_native_logging(
         lerobot_train, {"wandb": asdict(config.wandb)}, record
