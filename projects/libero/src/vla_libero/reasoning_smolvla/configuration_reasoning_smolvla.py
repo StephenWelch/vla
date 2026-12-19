@@ -35,6 +35,9 @@ class ReasoningSmolVLAConfig(SmolVLAConfig):
     subtask_dropout: float = 0.1
     """Share of samples with no text at all, so the policy also acts without it."""
     max_decode_tokens: int = 192
+    eval_text: bool = True
+    """At inference, decode the text block before acting; false acts without text, the
+    no-text mode `subtask_dropout` trains (for the text ablation)."""
 
     # Detach the VLM keys and values the action expert reads (pi0.5-style insulation),
     # so the flow loss trains only the expert and the text loss trains the VLM.

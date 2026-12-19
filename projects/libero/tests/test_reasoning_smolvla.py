@@ -323,8 +323,18 @@ def test_policy_forward_and_acting(tiny, tmp_path):
     single["observation.state"] = single["observation.state"][:, -1]
     action = policy.select_action(single)
     assert action.shape == (1, 7)
-    assert len(policy.model.last_text) == 1
+    (row,) = policy.text_trace
+    assert row["env"] == 0 and row["step"] == 0 and row["tokens"] >= 0
+    assert policy.model.last_text is None
     assert len(policy._history["observation.images.image"]) == 1
+    policy.select_action(single)  # from the queued chunk: no new text
+    assert len(policy.text_trace) == 1
+
+    policy.config.eval_text = False
+    policy.reset()
+    policy.text_trace.clear()
+    assert policy.select_action(single).shape == (1, 7)
+    assert policy.text_trace == []
 
 
 def test_inference_history_pads_before_the_episode_start(tiny, tmp_path):
@@ -454,33 +464,14 @@ def test_training_runs_lerobot_env_evals(tmp_path):
     }
     cfg = draccus.parse(TrainPipelineConfig, args=native_args(Config(**base)))
     assert cfg.env.type == "libero" and cfg.env_eval_freq == 5000
-    assert cfg.env.task.split(",")[0] == "libero_spatial"
-    assert cfg.env.task_ids == [0, 4, 8] and cfg.env.observation_height == 256
+    assert cfg.env.task == "split:probe" and cfg.env.observation_height == 256
     assert cfg.eval.n_episodes == 4 and cfg.eval.batch_size == 2
-    assert cfg.env.task.split(",")[-1] == "libero_90"
     off = native_args(Config(**base, rollout_eval_freq=0))
     assert not any(arg.startswith("--env.") for arg in off)
     with pytest.raises(ValueError, match="Eval budgets"):
-        native_args(Config(**base, eval_episodes=0))
-
-
-def test_eval_hygiene_resets_the_policy_and_keeps_results():
-    from vla_libero.train_reasoning import install_eval_hygiene
-
-    class Policy:
-        resets = 0
-
-        def reset(self):
-            self.resets += 1
-
-    trainer = type("T", (), {})()
-    trainer.eval_policy_all = lambda envs, policy, n_episodes: {"overall": n_episodes}
-    install_eval_hygiene(trainer)
-    policy = Policy()
-    assert trainer.eval_policy_all(envs={}, policy=policy, n_episodes=3) == {
-        "overall": 3
-    }
-    assert policy.resets == 1
+        native_args(Config(**base, eval_envs=0))
+    with pytest.raises(ValueError, match="Unknown eval preset"):
+        native_args(Config(**base, eval_preset="nope"))
 
 
 def test_batched_vision_matches_per_image_calls(tiny, tmp_path):
@@ -569,3 +560,24 @@ def test_resume_can_extend_the_run(tmp_path):
     saved.write_text("{}")
     args = resume_args(Config(output=tmp_path / "out", steps=60, save_freq=20))
     assert "--resume=true" in args and "--steps=60" in args and "--save_freq=20" in args
+
+
+def test_heldout_check_reads_the_dataset_tasks(tmp_path, monkeypatch):
+    import pandas as pd
+    from vla_libero import sim_eval
+    from vla_libero.train_reasoning import check_heldout, dataset_instructions
+
+    (tmp_path / "meta").mkdir()
+    pd.DataFrame(
+        {"task_index": [0, 1]}, index=["turn on the stove", "open the drawer"]
+    ).to_parquet(tmp_path / "meta/tasks.parquet")
+    assert dataset_instructions(tmp_path) == ["turn on the stove", "open the drawer"]
+    monkeypatch.setattr(sim_eval, "libero_language", lambda suite, i: f"task {i}")
+    check_heldout(tmp_path)
+    monkeypatch.setattr(
+        sim_eval,
+        "libero_language",
+        lambda suite, i: "open the drawer" if i == 0 else f"task {i}",
+    )
+    with pytest.raises(ValueError, match=r"libero_90\[0\]"):
+        check_heldout(tmp_path)

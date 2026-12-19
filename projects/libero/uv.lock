@@ -1169,6 +1169,11 @@ training = [
 ]
 
 [[package]]
+name = "lerobot-policy-reasoning-smolvla"
+version = "0.1.0"
+source = { editable = "plugin" }
+
+[[package]]
 name = "llvmlite"
 version = "0.50.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2771,6 +2776,7 @@ dependencies = [
     { name = "h5py" },
     { name = "hf-libero" },
     { name = "lerobot", extra = ["evaluation", "libero", "training"] },
+    { name = "lerobot-policy-reasoning-smolvla" },
     { name = "mujoco" },
     { name = "torch" },
     { name = "vla-tools" },
@@ -2787,6 +2793,7 @@ requires-dist = [
     { name = "h5py", specifier = ">=3.12,<4" },
     { name = "hf-libero", specifier = "==0.1.6" },
     { name = "lerobot", extras = ["libero", "training", "evaluation"], specifier = "==0.7.1" },
+    { name = "lerobot-policy-reasoning-smolvla", editable = "plugin" },
     { name = "mujoco", specifier = "==3.3.7" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
