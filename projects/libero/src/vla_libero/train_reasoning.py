@@ -52,6 +52,14 @@ class Config:
     warmup_steps: int = 1000
     save_freq: int = 5000
     keep_every: int = 20000
+    # Checkpoint and exit (code 75) when other processes take this much more GPU memory
+    # than at start, or on a CUDA OOM; 0 disables. vla-libero-train-supervised resumes.
+    preempt_foreign_gb: float = 3.0
+    gpu_memory_source: str = "torch"
+    """How to read device memory: "torch" (cudaMemGetInfo) or "nvidia-smi"."""
+    resume_free_gb: float = 31.0
+    """Free GPU memory the supervisor waits for before each (re)start."""
+    max_stalls: int = 3
     """Besides the latest two, keep checkpoints whose step is a multiple of this."""
     # Periodic simulator evaluation through LeRobot (0 disables it).
     rollout_eval_freq: int = 5000
@@ -308,17 +316,45 @@ def main(argv=None):
 
     install_eval_hygiene(lerobot_train)
     install_checkpoint_retention(lerobot_train, config.keep_every)
+    watcher = None
+    if config.preempt_foreign_gb > 0 and config.device.startswith("cuda"):
+        from functools import partial
+
+        from vla_libero.preemption import (
+            GpuWatcher,
+            device_memory,
+            install_preemption,
+        )
+
+        watcher = GpuWatcher(
+            config.preempt_foreign_gb,
+            read=partial(device_memory, config.gpu_memory_source),
+        ).start()
+        install_preemption(lerobot_train, watcher, config.gradient_accumulation)
 
     get_tracker = install_native_logging(
         lerobot_train, {"wandb": asdict(config.wandb)}, record
     )
     failed = True
+    status = "failed_or_interrupted"
     try:
         sys.argv = [sys.argv[0], *args]
         lerobot_train.train()
         failed = False
+        status = "complete"
+    except SystemExit as stop:
+        from vla_libero.preemption import PREEMPTED
+
+        if stop.code == PREEMPTED:
+            status = "preempted"
+            record["preemptions"] = record.get("preemptions", []) + [
+                getattr(stop, "reason", None)
+            ]
+        raise
     finally:
-        record["status"] = "failed_or_interrupted" if failed else "complete"
+        if watcher:
+            watcher.stop()
+        record["status"] = status
         write_json(record_path, record)
         tracker = get_tracker()
         if tracker:

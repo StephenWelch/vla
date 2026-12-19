@@ -569,3 +569,92 @@ def test_resume_can_extend_the_run(tmp_path):
     saved.write_text("{}")
     args = resume_args(Config(output=tmp_path / "out", steps=60, save_freq=20))
     assert "--resume=true" in args and "--steps=60" in args and "--save_freq=20" in args
+
+
+def test_gpu_watcher_ignores_own_memory_and_warmup():
+    from vla_libero.preemption import GIB, GpuWatcher
+
+    now = [0.0]
+    used, own = [10 * GIB], [8 * GIB]
+    watcher = GpuWatcher(
+        2.0,
+        warmup_s=10,
+        read=lambda: (used[0], 32 * GIB),
+        own=lambda: own[0],
+        clock=lambda: now[0],
+    )
+    assert not watcher.poll()  # baseline: 2 GB foreign
+    used[0] += GIB  # our cuBLAS workspace appears during warmup
+    assert not watcher.poll()
+    now[0] = 20
+    used[0] += 4 * GIB
+    own[0] += 4 * GIB  # training grows its own cache
+    assert not watcher.poll()
+    used[0] += 2.5 * GIB  # a game arrives
+    assert watcher.poll() and "2.5 GB" in watcher.reason
+
+
+def test_preemption_saves_at_the_next_update_boundary_and_exits():
+    import torch
+    from vla_libero.preemption import (
+        PREEMPTED,
+        GpuWatcher,
+        Preempted,
+        install_preemption,
+    )
+
+    trainer = type("T", (), {})()
+    trainer.should_save_checkpoint = lambda step, freq, total: step % freq == 0
+    marked = []
+    trainer.update_last_checkpoint = marked.append
+
+    def update(tracker, policy, batch, optimizer, *args, **kwargs):
+        if batch == "oom":
+            raise torch.cuda.OutOfMemoryError("full")
+        return tracker, {"ok": True}
+
+    trainer.update_policy = update
+    watcher = GpuWatcher(1.0, read=lambda: (0, 1), own=lambda: 0)
+    install_preemption(trainer, watcher, accumulation=4)
+    assert not trainer.should_save_checkpoint(6, 1000, 10_000)
+    model = torch.nn.Linear(2, 1)
+    model(torch.ones(1, 2)).sum().backward()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    assert trainer.update_policy("t", model, "oom", optimizer) == ("t", {})
+    assert model.weight.grad is None and watcher.event.is_set()
+    assert not trainer.should_save_checkpoint(6, 1000, 10_000)
+    assert trainer.should_save_checkpoint(8, 1000, 10_000)
+    with pytest.raises(Preempted) as stop:
+        trainer.update_last_checkpoint("ckpt/000008")
+    assert stop.value.code == PREEMPTED and marked == ["ckpt/000008"]
+
+
+def test_supervisor_resumes_after_preemption_and_stops_on_stalls(tmp_path):
+    from vla_libero import supervise
+    from vla_libero.preemption import PREEMPTED
+
+    output = tmp_path / "run"
+    checkpoints = output / "checkpoints"
+    calls = []
+
+    def run(command):
+        calls.append(command)
+        step = 5000 * len(calls)
+        (checkpoints / f"{step:06d}").mkdir(parents=True, exist_ok=True)
+        last = checkpoints / "last"
+        if last.is_symlink():
+            last.unlink()
+        last.symlink_to(checkpoints / f"{step:06d}")
+        return PREEMPTED if len(calls) < 3 else 0
+
+    argv = ["--output", str(output), "--no-text"]
+    assert supervise.main(argv, run=run, wait=lambda *a: None) == 0
+    assert "--resume" not in calls[0] and calls[1][-1] == "--resume"
+
+    stuck = []
+    code = supervise.main(
+        argv,
+        run=lambda command: stuck.append(command) or PREEMPTED,
+        wait=lambda *a: None,
+    )
+    assert code == PREEMPTED and len(stuck) == 3
