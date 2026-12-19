@@ -6,7 +6,7 @@ VLA research with LeRobot datasets, ACT/SmolVLA training, held-out evaluation, a
 | --- | --- |
 | `projects/ocbench-mjwarp` | Native GPU demonstrations, batched video export, quality audits and ACT workflow |
 | `projects/libero` | Single-task ACT training and evaluation from held-out demonstration states |
-| `packages/vla-tools` | YAML/Tyro configuration, training integration, checkpoints and W&B logging |
+| `packages/vla-tools` | YAML/Tyro configuration, training integration, checkpoints, W&B logging and Gemini annotation |
 | `configs/ocbench`, `configs/libero` | Reproducible experiment recipes |
 | `docs` | Research questions, experiment reports and archived OGBench results |
 
@@ -53,6 +53,16 @@ vla-libero-eval-validation --experiment <run>.experiment.json
 Typed defaults are overridden by YAML, then explicit CLI flags. Repeat `--config` to layer local recipes. Pipeline/comparison settings embed the shared `training` configuration; standalone training uses those fields directly. Native LeRobot overrides are a mapping, for example `overrides: {policy.chunk_size: 25, policy.n_action_steps: 25}`.
 
 W&B records losses, periodic simulator metrics, selected videos and provenance; LeRobot's Trackio logging stays disabled. Datasets, model weights, optimizer states, credentials and full videos stay outside Git. OGBench code and launchers have been removed; historical reports remain in `docs/archive`.
+
+## Annotation
+
+```bash
+vla-annotate-cost --dataset $DATA --subtasks configs/annotation/libero-goal-subtasks.yaml
+vla-annotate --config configs/annotation/gemini-flash.yaml --dataset $DATA --annotations $DATA-annotations
+vla-annotate-write --dataset $DATA --annotations $DATA-annotations --output $DATA-annotated
+```
+
+A vision-language model (Gemini, Claude or OpenAI) labels LeRobot v3 episodes with subtask segments from a per-task list and randomized reasoning traces, written to LeRobot's language columns. Install the provider SDK in a LeRobot 0.7.1 environment and set its API key. `vla-annotate-import` reuses existing per-frame reasoning such as libero_cot instead. See [annotation](docs/annotation.md) for prompts, output format and cost estimates.
 
 ## Development
 

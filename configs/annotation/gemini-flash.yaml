@@ -1,0 +1,11 @@
+# vla-annotate --config configs/annotation/gemini-flash.yaml --dataset <root> --annotations <dir>
+subtasks: configs/annotation/libero-goal-subtasks.yaml
+model: gemini-3.8-flash
+mode: video
+sample_fps: 4
+height: 256
+media_resolution: low
+traces: 2
+thinking_level: low
+workers: 4
+max_cost_usd: 5
